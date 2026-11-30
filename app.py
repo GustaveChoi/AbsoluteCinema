@@ -11,6 +11,8 @@ from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
+from demo_movies import add_demo_movies, schedule_demo_movies
+
 ROOT=Path(__file__).resolve().parent
 DB=ROOT/'cinema.db'
 experiment_lock=threading.Lock()
@@ -109,10 +111,9 @@ def init(path=None):
 def seed(c):
     if not c.execute('SELECT 1 FROM users').fetchone():
         c.executemany('INSERT INTO users(id,name) VALUES (?,?)',[(i,f'同学 {i:02d}') for i in range(1,51)])
-        c.executemany('INSERT INTO movies VALUES (?,?,?,?,?)',[(1,'星际来信',128,'科幻','跨越光年的一封信，让两位青年重新理解时间与相遇。'),(2,'夏日慢镜头',106,'青春','最后一个校园夏天，一场关于友情与告别的放映。'),(3,'山海之间',115,'纪录','从山谷到海岸，记录普通人与自然的日常。')])
         c.execute("INSERT INTO halls VALUES (1,'光影厅')")
         c.executemany('INSERT INTO seats VALUES (?,1,?,?)',[(r*10+k+1,r+1,k+1) for r in range(6) for k in range(10)])
-        c.executemany('INSERT INTO screenings VALUES (?,?,1,?,?)',[(1,1,'2026-11-19 18:30',2500),(2,2,'2026-11-19 21:00',1800),(3,3,'2026-11-20 18:30',2000)])
+        schedule_demo_movies(c, add_demo_movies(c))
 
 def rows(c,sql,args=()): return [dict(r) for r in c.execute(sql,args).fetchall()]
 

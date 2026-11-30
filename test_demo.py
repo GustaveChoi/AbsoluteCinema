@@ -91,6 +91,25 @@ class DemoTest(unittest.TestCase):
         self.assertEqual(self.req('/api/movie',{'id':mid,'action':'delete'},cookie)[0],200)
         self.assertEqual(self.req('/api/movie',{'id':1,'action':'delete'},cookie)[0],409)
         self.assertEqual(self.req('/api/movie',{**d,'duration':0},cookie)[0],400)
+    def test_demo_catalog(self):
+        from demo_movies import MOVIES, POSTERS
+
+        student = self.student_cookies[1]
+        catalog = self.req('/api/data', cookie=student)[1]
+        movies = {movie['title']:movie for movie in catalog['movies']}
+        scheduled = {screening['movie_id'] for screening in catalog['screenings']}
+        self.assertEqual(len(MOVIES), 20)
+        for poster, title, *_ in MOVIES:
+            with self.subTest(title=title):
+                movie = movies[title]
+                self.assertTrue(movie['has_poster'])
+                self.assertIn(movie['id'], scheduled)
+                request = urllib.request.Request(
+                    f"{self.url}/api/movie/poster?id={movie['id']}", headers={'Cookie':student})
+                with urllib.request.urlopen(request) as response:
+                    self.assertEqual(response.headers.get_content_type(), 'image/jpeg')
+                    self.assertEqual(response.read(), (POSTERS/f'{poster}.jpg').read_bytes())
+
     def test_movie_poster(self):
         admin = self.login()
         student = self.student_cookies[1]
@@ -260,8 +279,9 @@ class LanStartupTest(unittest.TestCase):
         if not addresses:
             self.skipTest('没有可测试的非回环 IPv4 地址')
         with tempfile.TemporaryDirectory() as directory:
-            for name in ('app.py', 'schema.sql', 'index.html', 'student_login.html', 'cinema.css', 'demo-password.txt'):
+            for name in ('app.py', 'demo_movies.py', 'schema.sql', 'index.html', 'student_login.html', 'cinema.css', 'demo-password.txt'):
                 shutil.copy(app.ROOT/name, directory)
+            shutil.copytree(app.ROOT/'posters', Path(directory)/'posters')
             command = [sys.executable, 'app.py', '--lan']
             if sys.platform == 'darwin':
                 launcher = shutil.copy(app.ROOT/'start-lan.command', directory)
@@ -326,13 +346,13 @@ class BookingMigrationTest(unittest.TestCase):
             path = Path(directory)/'legacy.db'
             schema = (app.ROOT/'schema.sql').read_text(encoding='utf-8')
             legacy = schema.split('CREATE INDEX IF NOT EXISTS idx_orders_booking')[0]
-            legacy = '\n'.join(line for line in legacy.splitlines() if 'movie_posters' not in line)
             legacy = legacy.replace(',username TEXT,password_salt BLOB,password_hash BLOB', '')
             legacy = legacy.replace('CREATE UNIQUE INDEX IF NOT EXISTS uq_users_username ON users(username);', '')
             legacy = legacy.replace(",'refunded'", '').replace(',booking_id INTEGER', '')
             with app.connect(path) as db:
                 db.executescript(legacy)
                 app.seed(db)
+                db.execute('DROP TABLE movie_posters')
                 db.execute("""INSERT INTO orders(id,user_id,screening_id,hall_id,seat_id,status,amount)
                               VALUES (42,1,1,1,5,'paid',2500)""")
             app.init(path)
