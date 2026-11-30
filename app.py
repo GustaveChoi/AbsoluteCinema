@@ -108,11 +108,32 @@ def init(path=None):
         seed(c)
 
 
+def add_demo_halls(c):
+    # Ten columns match the student seat map.
+    layouts = [
+        ('光影厅', 6),
+        ('IMAX 激光厅', 16),
+        ('4DX 动感厅', 8),
+        ('Dolby Cinema 杜比影院', 14),
+        ('ScreenX 全景厅', 12),
+        ('CINITY 高帧率厅', 12),
+        ('Onyx LED 影厅', 10),
+        ('杜比全景声厅', 10),
+        ('VIP 躺椅厅', 5),
+        ('激光 3D 厅', 8),
+    ]
+    for name, row_count in layouts:
+        hall = c.execute('INSERT INTO halls(name) VALUES (?) ON CONFLICT(name) DO NOTHING', (name,))
+        if hall.rowcount:
+            c.executemany('INSERT INTO seats(hall_id,row_no,col_no) VALUES (?,?,?)',
+                          ((hall.lastrowid, row, col)
+                           for row in range(1, row_count + 1) for col in range(1, 11)))
+
+
 def seed(c):
     if not c.execute('SELECT 1 FROM users').fetchone():
         c.executemany('INSERT INTO users(id,name) VALUES (?,?)',[(i,f'同学 {i:02d}') for i in range(1,51)])
-        c.execute("INSERT INTO halls VALUES (1,'光影厅')")
-        c.executemany('INSERT INTO seats VALUES (?,1,?,?)',[(r*10+k+1,r+1,k+1) for r in range(6) for k in range(10)])
+        add_demo_halls(c)
         schedule_demo_movies(c, add_demo_movies(c))
 
 def rows(c,sql,args=()): return [dict(r) for r in c.execute(sql,args).fetchall()]

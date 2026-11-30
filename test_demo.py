@@ -142,10 +142,12 @@ class DemoTest(unittest.TestCase):
         self.assertEqual(self.req(path, cookie=student)[0], 404)
 
     def test_03_hall_foreign_key(self):
+        halls = self.req('/api/data', cookie=self.login())[1]['halls']
+        self.assertEqual(len(halls), 10)
+        self.assertIn('IMAX 激光厅', {hall['name'] for hall in halls})
         with app.connect() as c:
-            c.execute("INSERT INTO halls VALUES (2,'Second')")
-            c.execute('INSERT INTO seats VALUES (61,2,1,1)')
-        self.assertEqual(self.req('/api/book',{'user':1,'screening':1,'seat':61})[0],409)
+            seat = c.execute('SELECT id FROM seats WHERE hall_id=2 ORDER BY id LIMIT 1').fetchone()[0]
+        self.assertEqual(self.req('/api/book',{'user':1,'screening':1,'seat':seat})[0],409)
     def test_04_screening(self):
         cookie = self.login()
         d={'movie_id':1,'hall_id':1,'starts_at':'2026-11-21T12:00','price':1000}
