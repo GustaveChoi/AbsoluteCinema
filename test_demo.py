@@ -161,6 +161,25 @@ class DemoTest(unittest.TestCase):
         self.assertIn(order['id'], [o['id'] for o in self.req('/api/admin/orders',cookie=cookie)[1]])
         self.assertIn(order['id'], [o['id'] for o in self.req('/api/orders?user=3')[1]])
 
+    def test_screening_time_overlap(self):
+        admin = self.login()
+        first = {'movie_id':1, 'hall_id':2, 'starts_at':'2035-01-01T10:00', 'price':2500}
+        self.assertEqual(self.req('/api/screening', first, admin)[0], 200)
+        overlap = {**first, 'movie_id':2, 'starts_at':'2035-01-01T09:30'}
+        status, error = self.req('/api/screening', overlap, admin)
+        self.assertEqual(status, 409)
+        self.assertIn('放映时间重叠', error['error'])
+        self.assertEqual(self.req('/api/screening', {**overlap, 'hall_id':3}, admin)[0], 200)
+        self.assertEqual(self.req('/api/screening', {**first, 'starts_at':'2035-01-01T12:21'}, admin)[0], 409)
+        self.assertEqual(self.req('/api/screening', {**first, 'starts_at':'2035-01-01T12:22'}, admin)[0], 200)
+        data = self.req('/api/data', cookie=admin)[1]
+        first_id = next(show['id'] for show in data['screenings'] if show['starts_at'] == '2035-01-01 10:00')
+        self.assertEqual(self.req('/api/screening', {**first, 'id':first_id}, admin)[0], 200)
+        moved = {**first, 'id':first_id, 'starts_at':'2035-01-01T10:01'}
+        self.assertEqual(self.req('/api/screening', moved, admin)[0], 409)
+        movie = next(movie for movie in data['movies'] if movie['id'] == first['movie_id'])
+        self.assertEqual(self.req('/api/movie', {**movie, 'duration':143}, admin)[0], 409)
+
     def test_05_pages_and_authorization(self):
         _, home = self.req('/')
         self.assertIn('Campus Cinema', home)

@@ -436,7 +436,11 @@ class Handler(BaseHTTPRequestHandler):
                 else:raise ValueError('未知操作')
                 c.commit()
             self.reply({'message':'操作成功'})
-        except sqlite3.IntegrityError as e:self.reply({'error':'座位已被占用，或操作违反外键/唯一约束。请刷新重试。','detail':str(e)},409)
+        except sqlite3.IntegrityError as e:
+            if str(e) == 'screening_overlap':
+                self.reply({'error':'同一影厅的放映时间重叠，请调整场次或片长。'},409)
+            else:
+                self.reply({'error':'座位已被占用，或操作违反外键/唯一约束。请刷新重试。','detail':str(e)},409)
         except (ValueError,KeyError,TypeError,sqlite3.Error) as e:self.reply({'error':str(e)},400)
 
 def mac_setting(*command):
