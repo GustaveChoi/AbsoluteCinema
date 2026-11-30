@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import sys
+from base64 import b64decode, b64encode
 from pathlib import Path
 from unittest.mock import patch
 import app
@@ -90,6 +91,37 @@ class DemoTest(unittest.TestCase):
         self.assertEqual(self.req('/api/movie',{'id':mid,'action':'delete'},cookie)[0],200)
         self.assertEqual(self.req('/api/movie',{'id':1,'action':'delete'},cookie)[0],409)
         self.assertEqual(self.req('/api/movie',{**d,'duration':0},cookie)[0],400)
+    def test_movie_poster(self):
+        admin = self.login()
+        student = self.student_cookies[1]
+        png = ('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQV'
+               'R4nGNgaPgPAAIDAYAkYfWXAAAAAElFTkSuQmCC')
+        movie = {'title':'poster test','duration':100,'genre':'test'}
+        self.assertIn('id="moviePoster"', self.req('/admin', cookie=admin)[1])
+        self.assertIn('/api/movie/poster?id=', self.req('/', cookie=student)[1])
+        self.assertEqual(self.req('/api/movie', {**movie, 'poster':png}, student)[0], 401)
+        self.assertEqual(self.req('/api/movie', movie, admin)[0], 200)
+        movies = self.req('/api/data', cookie=student)[1]['movies']
+        saved = next(item for item in movies if item['title'] == movie['title'])
+        self.assertFalse(saved['has_poster'])
+        movie['id'] = saved['id']
+        path = f"/api/movie/poster?id={movie['id']}"
+        self.assertEqual(self.req(path, cookie=student)[0], 404)
+        self.assertEqual(self.req('/api/movie', {**movie, 'poster':png}, admin)[0], 200)
+        self.assertEqual(self.req('/api/movie', {**movie, 'poster':'YWJj'}, admin)[0], 400)
+        oversized = b64encode(b'0' * (app.MAX_POSTER_BYTES + 1)).decode()
+        self.assertEqual(self.req('/api/movie', {**movie, 'poster':oversized}, admin)[0], 400)
+        self.assertEqual(self.req('/api/movie', movie, admin)[0], 200)
+        app.init()
+        movies = self.req('/api/data', cookie=student)[1]['movies']
+        self.assertTrue(next(item['has_poster'] for item in movies if item['id'] == movie['id']))
+        request = urllib.request.Request(self.url + path, headers={'Cookie':student})
+        with urllib.request.urlopen(request) as response:
+            self.assertEqual(response.headers.get_content_type(), 'image/png')
+            self.assertEqual(response.read(), b64decode(png))
+        self.assertEqual(self.req('/api/movie', {'id':movie['id'], 'action':'delete'}, admin)[0], 200)
+        self.assertEqual(self.req(path, cookie=student)[0], 404)
+
     def test_03_hall_foreign_key(self):
         with app.connect() as c:
             c.execute("INSERT INTO halls VALUES (2,'Second')")
@@ -164,6 +196,14 @@ class DemoTest(unittest.TestCase):
         self.assertEqual(self.request('/api/order', {'id':booking['id'], 'user':user['id'],
                                  'status':'paid'}, self.student_cookies[1])[0], 400)
         self.assertEqual(self.request('/api/admin/orders', cookie=cookie)[0], 401)
+        self.assertEqual(self.request('/api/admin/users')[0], 401)
+        self.assertEqual(self.request('/api/admin/users', cookie=cookie)[0], 401)
+        admin_cookie = self.login()
+        self.assertEqual(self.request('/api/admin/users', cookie=admin_cookie)[1],
+                         [{'id':user['id'], 'username':credentials['username']}])
+        admin_orders = self.request('/api/admin/orders', cookie=admin_cookie)[1]
+        self.assertIn(booking['id'], [order['id'] for order in admin_orders])
+
         self.assertEqual(self.request('/api/student/logout', {}, cookie)[0], 200)
         self.assertIn('注册并登录', self.request('/', cookie=cookie)[1])
         self.assertEqual(self.request('/api/orders', cookie=cookie)[0], 401)
@@ -286,6 +326,7 @@ class BookingMigrationTest(unittest.TestCase):
             path = Path(directory)/'legacy.db'
             schema = (app.ROOT/'schema.sql').read_text(encoding='utf-8')
             legacy = schema.split('CREATE INDEX IF NOT EXISTS idx_orders_booking')[0]
+            legacy = '\n'.join(line for line in legacy.splitlines() if 'movie_posters' not in line)
             legacy = legacy.replace(',username TEXT,password_salt BLOB,password_hash BLOB', '')
             legacy = legacy.replace('CREATE UNIQUE INDEX IF NOT EXISTS uq_users_username ON users(username);', '')
             legacy = legacy.replace(",'refunded'", '').replace(',booking_id INTEGER', '')
@@ -297,6 +338,7 @@ class BookingMigrationTest(unittest.TestCase):
             app.init(path)
             app.init(path)
             with app.connect(path) as db:
+                self.assertEqual(db.execute('SELECT COUNT(*) FROM movie_posters').fetchone()[0], 0)
                 app.change_order(db, 42, 1, 'refunded')
                 self.assertEqual(tuple(db.execute('SELECT order_id,amount FROM refunds').fetchone()),
                                  (42, 2500))

@@ -1,6 +1,7 @@
 """Campus Cinema: Python standard library only; local and LAN teaching demo."""
 import json, sqlite3, threading, argparse, os, secrets, time, logging
 import hashlib
+from base64 import b64decode
 import socket
 import subprocess
 import sys
@@ -19,6 +20,7 @@ SESSION_COOKIE = 'cinema_admin'
 STUDENT_COOKIE = 'cinema_student'
 PASSWORD_ITERATIONS = 600_000
 SESSION_SECONDS = 8 * 60 * 60
+MAX_POSTER_BYTES = 2 * 1024 * 1024
 EXPIRED = "status='pending' AND created_at <= datetime('now', '-15 minutes')"
 
 
@@ -209,6 +211,22 @@ def student_credentials(data, register):
     return None
 
 
+def decode_poster(encoded):
+    try:
+        image = b64decode(encoded, validate=True)
+    except (ValueError, TypeError):
+        raise ValueError('无法读取海报图片') from None
+    if len(image) > MAX_POSTER_BYTES:
+        raise ValueError('海报图片不能超过 2 MB')
+    if image.startswith(b'\x89PNG\r\n\x1a\n'):
+        return 'image/png', image
+    if image.startswith(b'\xff\xd8\xff'):
+        return 'image/jpeg', image
+    if image.startswith(b'RIFF') and image[8:16] in (b'WEBPVP8 ', b'WEBPVP8L', b'WEBPVP8X'):
+        return 'image/webp', image
+    raise ValueError('海报仅支持 JPG、PNG 或 WebP')
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
     def send_body(self, raw, content_type, status=200, cookie=None):
@@ -216,6 +234,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Type', content_type)
         self.send_header('Content-Length', str(len(raw)))
         self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
         if cookie is not None:
             name, value, max_age = cookie
             self.send_header('Set-Cookie',
@@ -251,19 +270,30 @@ class Handler(BaseHTTPRequestHandler):
                 file, kind = 'cinema.css', 'text/css'
             self.send_body((ROOT/file).read_bytes(), kind+'; charset=utf-8')
             return
-        if p.path in ('/api/results', '/api/admin/orders') and not self.require_admin():
+        if p.path in ('/api/results', '/api/admin/orders', '/api/admin/users') and not self.require_admin():
             return
         if not user and (p.path in ('/api/seats', '/api/orders') or
-                         (p.path == '/api/data' and not self.server.is_admin(self.session_token()))):
+                         (p.path in ('/api/data', '/api/movie/poster') and
+                          not self.server.is_admin(self.session_token()))):
             self.reply({'error':'请先登录学生账号'},401)
             return
         try:
             with connect() as c:
                 if p.path=='/api/data':
-                    data = {t:rows(c,'SELECT * FROM '+t) for t in ['movies','halls','screenings']}
+                    data = {t:rows(c,'SELECT * FROM '+t) for t in ['halls','screenings']}
+                    data['movies'] = rows(c, '''SELECT m.*, p.movie_id IS NOT NULL AS has_poster
+                                                FROM movies m LEFT JOIN movie_posters p ON p.movie_id=m.id
+                                                ORDER BY m.id''')
                     if user:
                         data['username'] = c.execute('SELECT name FROM users WHERE id=?', (user,)).fetchone()[0]
                     self.reply(data)
+                elif p.path == '/api/movie/poster':
+                    poster = c.execute('SELECT content_type, image FROM movie_posters WHERE movie_id=?',
+                                       (int(q['id'][0]),)).fetchone()
+                    if poster:
+                        self.send_body(poster['image'], poster['content_type'])
+                    else:
+                        self.reply({'error':'这部电影暂无海报'},404)
                 elif p.path=='/api/seats':
                     release_expired(c)
                     c.commit()
@@ -280,6 +310,8 @@ class Handler(BaseHTTPRequestHandler):
                     args=()
                     if p.path == '/api/orders': sql+=' WHERE o.user_id=?';args=(user,)
                     self.reply(rows(c,sql+' ORDER BY o.id DESC',args))
+                elif p.path == '/api/admin/users':
+                    self.reply(rows(c, 'SELECT id,username FROM users WHERE username IS NOT NULL ORDER BY id DESC'))
                 elif p.path=='/api/results':
                     f=ROOT/'results.json';self.reply(json.loads(f.read_text(encoding='utf-8')) if f.exists() else {})
                 else:self.reply({'error':'路径不存在'},404)
@@ -291,7 +323,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if self.headers.get('Origin') and self.headers['Origin'] != 'http://'+self.headers.get('Host',''): raise ValueError('仅允许同源请求')
             n=int(self.headers.get('Content-Length',0))
-            if not 0 <= n <= 10000: raise ValueError('请求大小不合法')
+            limit = 10000 + 4 * ((MAX_POSTER_BYTES + 2) // 3) if p == '/api/movie' else 10000
+            if not 0 <= n <= limit: raise ValueError('请求大小不合法')
             d=json.loads(self.rfile.read(n)) if n else {}
             if not isinstance(d, dict): raise ValueError('请求必须是 JSON 对象')
             if p == '/api/admin/login':
@@ -352,8 +385,19 @@ class Handler(BaseHTTPRequestHandler):
                         title=str(d['title']).strip();duration=int(d['duration'])
                         if not title or len(title)>80 or not 1<=duration<=600:raise ValueError('请输入有效片名和 1–600 分钟片长')
                         values=(title,duration,str(d['genre']),str(d.get('description','')))
-                        if d.get('id'):c.execute('UPDATE movies SET title=?,duration=?,genre=?,description=? WHERE id=?',values+(int(d['id']),))
-                        else:c.execute('INSERT INTO movies(title,duration,genre,description) VALUES (?,?,?,?)',values)
+                        poster = decode_poster(d['poster']) if 'poster' in d else None
+                        if d.get('id'):
+                            movie_id = int(d['id'])
+                            c.execute('UPDATE movies SET title=?,duration=?,genre=?,description=? WHERE id=?',
+                                      values+(movie_id,))
+                        else:
+                            movie_id = c.execute('INSERT INTO movies(title,duration,genre,description) VALUES (?,?,?,?)',
+                                                 values).lastrowid
+                        if poster:
+                            c.execute('''INSERT INTO movie_posters(movie_id,content_type,image) VALUES (?,?,?)
+                                         ON CONFLICT(movie_id) DO UPDATE SET
+                                         content_type=excluded.content_type,image=excluded.image''',
+                                      (movie_id, *poster))
                 elif p=='/api/hall':
                     name=str(d['name']).strip()
                     if not name:raise ValueError('影厅名称不能为空')
