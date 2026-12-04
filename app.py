@@ -22,6 +22,7 @@ SESSION_COOKIE = 'cinema_admin'
 STUDENT_COOKIE = 'cinema_student'
 PASSWORD_ITERATIONS = 600_000
 SESSION_SECONDS = 8 * 60 * 60
+HALL_ROWS = {'small': 6, 'medium': 10, 'large': 14}
 MAX_POSTER_BYTES = 2 * 1024 * 1024
 EXPIRED = "status='pending' AND created_at <= datetime('now', '-15 minutes')"
 
@@ -100,6 +101,14 @@ def init(path=None):
             if sqlite3.complete_statement(statement):
                 c.execute(statement)
                 statement = ''
+        hall_columns = {row['name'] for row in c.execute('PRAGMA table_info(halls)')}
+        if 'size' not in hall_columns:
+            c.execute("""ALTER TABLE halls ADD COLUMN size TEXT NOT NULL DEFAULT 'medium'
+                         CHECK(size IN ('small','medium','large'))""")
+            c.execute("""UPDATE halls SET size=CASE
+                         WHEN (SELECT COUNT(*) FROM seats WHERE hall_id=halls.id)>=120 THEN 'large'
+                         WHEN (SELECT COUNT(*) FROM seats WHERE hall_id=halls.id)<=60 THEN 'small'
+                         ELSE 'medium' END""")
         if migrate:
             c.execute('''INSERT INTO orders(id,user_id,screening_id,hall_id,seat_id,status,amount,created_at)
                          SELECT id,user_id,screening_id,hall_id,seat_id,status,amount,created_at
@@ -123,11 +132,16 @@ def add_demo_halls(c):
         ('激光 3D 厅', 8),
     ]
     for name, row_count in layouts:
-        hall = c.execute('INSERT INTO halls(name) VALUES (?) ON CONFLICT(name) DO NOTHING', (name,))
+        size = 'large' if row_count >= 12 else 'small' if row_count <= 6 else 'medium'
+        hall = c.execute('INSERT INTO halls(name,size) VALUES (?,?) ON CONFLICT(name) DO NOTHING',
+                         (name, size))
         if hall.rowcount:
-            c.executemany('INSERT INTO seats(hall_id,row_no,col_no) VALUES (?,?,?)',
-                          ((hall.lastrowid, row, col)
-                           for row in range(1, row_count + 1) for col in range(1, 11)))
+            add_hall_seats(c, hall.lastrowid, row_count)
+
+
+def add_hall_seats(c, hall_id, row_count):
+    c.executemany('INSERT INTO seats(hall_id,row_no,col_no) VALUES (?,?,?)',
+                  ((hall_id, row, col) for row in range(1, row_count + 1) for col in range(1, 11)))
 
 
 def seed(c):
@@ -302,7 +316,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             with connect() as c:
                 if p.path=='/api/data':
-                    data = {t:rows(c,'SELECT * FROM '+t) for t in ['halls','screenings']}
+                    data = {
+                        'screenings': rows(c, 'SELECT * FROM screenings'),
+                        'halls': rows(c, '''SELECT h.*, (SELECT COUNT(*) FROM seats WHERE hall_id=h.id)
+                                                   AS seat_count FROM halls h ORDER BY h.id'''),
+                    }
                     data['movies'] = rows(c, '''SELECT m.*, p.movie_id IS NOT NULL AS has_poster
                                                 FROM movies m LEFT JOIN movie_posters p ON p.movie_id=m.id
                                                 ORDER BY m.id''')
@@ -420,19 +438,59 @@ class Handler(BaseHTTPRequestHandler):
                                          ON CONFLICT(movie_id) DO UPDATE SET
                                          content_type=excluded.content_type,image=excluded.image''',
                                       (movie_id, *poster))
-                elif p=='/api/hall':
-                    name=str(d['name']).strip()
-                    if not name:raise ValueError('影厅名称不能为空')
-                    c.execute('UPDATE halls SET name=? WHERE id=?',(name,int(d['id'])))
-                elif p=='/api/screening':
+                elif p == '/api/hall':
+                    c.execute('BEGIN IMMEDIATE')
+                    hall_id = int(d['id']) if d.get('id') else None
+                    hall = c.execute('SELECT size FROM halls WHERE id=?', (hall_id,)).fetchone()
+                    if hall_id is not None and not hall:
+                        self.reply({'error':'影厅不存在'},404)
+                        return
+                    if d.get('action') == 'delete':
+                        if hall_id is None:
+                            raise ValueError('请选择影厅')
+                        if c.execute('SELECT 1 FROM screenings WHERE hall_id=?', (hall_id,)).fetchone():
+                            self.reply({'error':'该影厅已有场次，请先处理关联场次。'},409)
+                            return
+                        c.execute('DELETE FROM seats WHERE hall_id=?', (hall_id,))
+                        c.execute('DELETE FROM halls WHERE id=?', (hall_id,))
+                    else:
+                        name = str(d['name']).strip()
+                        size = d.get('size', hall['size'] if hall else 'medium')
+                        if not name:
+                            raise ValueError('影厅名称不能为空')
+                        if size not in HALL_ROWS:
+                            raise ValueError('请选择有效的影厅规模')
+                        if hall:
+                            c.execute('UPDATE halls SET name=?,size=? WHERE id=?',
+                                      (name, size, hall_id))
+                        else:
+                            hall_id = c.execute('INSERT INTO halls(name,size) VALUES (?,?)',
+                                                (name, size)).lastrowid
+                            add_hall_seats(c, hall_id, HALL_ROWS[size])
+                elif p == '/api/screening':
                     from datetime import datetime
-                    starts=datetime.fromisoformat(d['starts_at']).strftime('%Y-%m-%d %H:%M')
-                    values=(int(d['movie_id']),int(d['hall_id']),starts,int(d['price']))
-                    if d.get('id'):
-                        c.execute('BEGIN IMMEDIATE')
-                        if c.execute('SELECT 1 FROM orders WHERE screening_id=?',(int(d['id']),)).fetchone():raise ValueError('已有订单的场次不可修改')
-                        c.execute('UPDATE screenings SET movie_id=?,hall_id=?,starts_at=?,price=? WHERE id=?',values+(int(d['id']),))
-                    else:c.execute('INSERT INTO screenings(movie_id,hall_id,starts_at,price) VALUES (?,?,?,?)',values)
+                    c.execute('BEGIN IMMEDIATE')
+                    screening_id = int(d['id']) if d.get('id') else None
+                    deleting = d.get('action') == 'delete'
+                    if deleting and screening_id is None:
+                        raise ValueError('请选择场次')
+                    if screening_id is not None:
+                        if not c.execute('SELECT 1 FROM screenings WHERE id=?', (screening_id,)).fetchone():
+                            self.reply({'error':'场次不存在'},404)
+                            return
+                        if c.execute('SELECT 1 FROM orders WHERE screening_id=?', (screening_id,)).fetchone():
+                            self.reply({'error':'已有订单的场次不可修改或删除。'},409)
+                            return
+                    if deleting:
+                        c.execute('DELETE FROM screenings WHERE id=?', (screening_id,))
+                    else:
+                        starts = datetime.fromisoformat(d['starts_at']).strftime('%Y-%m-%d %H:%M')
+                        values = (int(d['movie_id']), int(d['hall_id']), starts, int(d['price']))
+                        if screening_id is None:
+                            c.execute('INSERT INTO screenings(movie_id,hall_id,starts_at,price) VALUES (?,?,?,?)', values)
+                        else:
+                            c.execute('UPDATE screenings SET movie_id=?,hall_id=?,starts_at=?,price=? WHERE id=?',
+                                      values + (screening_id,))
                 else:raise ValueError('未知操作')
                 c.commit()
             self.reply({'message':'操作成功'})

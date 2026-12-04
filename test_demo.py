@@ -180,6 +180,31 @@ class DemoTest(unittest.TestCase):
         movie = next(movie for movie in data['movies'] if movie['id'] == first['movie_id'])
         self.assertEqual(self.req('/api/movie', {**movie, 'duration':143}, admin)[0], 409)
 
+    def test_hall_and_screening_crud(self):
+        admin = self.login()
+        self.assertEqual(self.req('/api/hall', {'name':'CRUD hall','size':'small'}, admin)[0], 200)
+        hall = next(h for h in self.req('/api/data', cookie=admin)[1]['halls'] if h['name'] == 'CRUD hall')
+        hall_id = hall['id']
+        self.assertEqual((hall['size'], hall['seat_count']), ('small', 60))
+        self.assertEqual(self.req('/api/hall', {'id':hall_id,'name':'Renamed hall','size':'large'}, admin)[0], 200)
+        hall = next(h for h in self.req('/api/data', cookie=admin)[1]['halls'] if h['id'] == hall_id)
+        self.assertEqual((hall['name'], hall['size'], hall['seat_count']), ('Renamed hall', 'large', 60))
+        show = {'movie_id':1,'hall_id':hall_id,'starts_at':'2035-01-02T12:00','price':2500}
+        self.assertEqual(self.req('/api/screening', show, admin)[0], 200)
+        catalog = self.req('/api/data', cookie=admin)[1]
+        screening = next(s for s in catalog['screenings'] if s['hall_id'] == hall_id)
+        self.assertTrue(next(m['has_poster'] for m in catalog['movies'] if m['id'] == screening['movie_id']))
+        self.assertEqual(self.req('/api/screening', {**show,'id':screening['id'],'price':3000}, admin)[0], 200)
+        self.assertEqual(self.req('/api/hall', {'id':hall_id,'action':'delete'}, admin)[0], 409)
+        self.assertEqual(self.req('/api/screening', {'id':screening['id'],'action':'delete'}, admin)[0], 200)
+        self.assertEqual(self.req('/api/hall', {'id':hall_id,'action':'delete'}, admin)[0], 200)
+        catalog = self.req('/api/data', cookie=admin)[1]
+        self.assertNotIn(hall_id, {h['id'] for h in catalog['halls']})
+        self.assertNotIn(screening['id'], {s['id'] for s in catalog['screenings']})
+        with app.connect() as db:
+            self.assertFalse(db.execute('SELECT 1 FROM seats WHERE hall_id=?', (hall_id,)).fetchone())
+        self.assertEqual(self.req('/api/screening', {'id':1,'action':'delete'}, admin)[0], 409)
+
     def test_05_pages_and_authorization(self):
         _, home = self.req('/')
         self.assertIn('Campus Cinema', home)

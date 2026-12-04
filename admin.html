@@ -1,7 +1,7 @@
 <!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Campus Cinema · 影院管理</title>
 <link rel="stylesheet" href="/cinema.css">
 <header><div class="brand"><b>◉</b>Campus Cinema</div><div class="tag">DATABASE SYSTEM / 2026.11.19</div><button id="logout">退出登录</button></header>
-<div class="shell"><aside><nav><button class="active" data-page="moviesAdmin">电影管理</button><button data-page="screeningsAdmin">场次与影厅</button><button data-page="ordersAdmin">订单</button><button data-page="usersAdmin">用户</button><button data-page="lab">性能实验室</button><button data-page="model">ER 模型与 SQL</button></nav></aside><main>
+<div class="shell"><aside><nav><button class="active" data-page="moviesAdmin">电影管理</button><button data-page="screeningsAdmin">场次管理</button><button data-page="hallsAdmin">影厅管理</button><button data-page="ordersAdmin">订单</button><button data-page="usersAdmin">用户</button><button data-page="lab">性能实验室</button><button data-page="model">ER 模型与 SQL</button></nav></aside><main>
 <section id="moviesAdmin">
   <div class="top"><h1>电影管理</h1><button class="primary" id="addMovie">添加电影</button></div>
   <div class="card">
@@ -27,13 +27,35 @@
   </div>
 </section>
 <section id="screeningsAdmin" class="hidden">
-  <h1>场次与影厅维护</h1>
-  <div class="card admin-block"><h2>场次维护</h2><form id="showForm"><label>选择场次</label><select name="id" id="editShow"></select><label>电影</label><select name="movie_id" id="movieOptions"></select><label>影厅</label><select name="hall_id" id="hallOptions"></select><div class="formgrid"><div><label>放映时间</label><input name="starts_at" type="datetime-local" required></div><div><label>价格 / 分</label><input name="price" type="number" min="0" step="1" value="2500" required></div></div><button class="primary" style="margin-top:15px">保存场次</button></form></div>
-  <div class="card admin-block"><h2>影厅维护</h2><form id="hallForm">
-    <label for="hallToRename">选择影厅</label><select id="hallToRename" name="id"></select>
-    <label for="hallName">影厅名称</label><input name="name" id="hallName" required>
-    <button style="margin-top:15px">重命名</button>
-  </form></div>
+  <div class="top"><h1>场次管理</h1><button class="primary" id="addShow">新增场次</button></div>
+  <form class="card hidden admin-block" id="showForm">
+    <h2 id="showFormTitle"></h2><input type="hidden" name="id">
+    <div class="formgrid">
+      <div><label for="movieOptions">电影</label><select name="movie_id" id="movieOptions" required></select></div>
+      <div><label for="hallOptions">影厅</label><select name="hall_id" id="hallOptions" required></select></div>
+      <div><label for="showStarts">放映时间</label><input id="showStarts" name="starts_at" type="datetime-local" required></div>
+      <div><label for="showPrice">价格 / 分</label><input id="showPrice" name="price" type="number" min="0" step="1" value="2500" required></div>
+    </div>
+    <div class="actions admin-block"><button class="primary">保存场次</button><button type="button" id="cancelShow">取消</button></div>
+  </form>
+  <div class="formgrid admin-block">
+    <div><label for="showSearch">搜索场次</label><input id="showSearch" type="search" placeholder="片名、日期或场次编号"></div>
+    <div><label for="showHallFilter">按影厅筛选</label><select id="showHallFilter"><option value="">全部影厅</option></select></div>
+  </div>
+  <div class="screening-grid admin-block" id="screeningList"></div>
+</section>
+<section id="hallsAdmin" class="hidden">
+  <div class="top"><h1>影厅管理</h1><button class="primary" id="addHall">新增影厅</button></div>
+  <form class="card hidden admin-block" id="hallForm">
+    <h2 id="hallFormTitle"></h2><input type="hidden" name="id">
+    <div class="formgrid">
+      <div><label for="hallName">影厅名称</label><input name="name" id="hallName" required></div>
+      <div><label for="hallSize">规模</label><select name="size" id="hallSize"><option value="small">小型</option><option value="medium" selected>中型</option><option value="large">大型</option></select></div>
+    </div>
+    <div class="actions admin-block"><button class="primary">保存影厅</button><button type="button" id="cancelHall">取消</button></div>
+  </form>
+  <label for="hallSearch">搜索影厅</label><input id="hallSearch" type="search" placeholder="影厅名称或规模">
+  <div class="card scroll admin-block" id="hallList"></div>
 </section>
 <section id="ordersAdmin" class="hidden">
   <div class="top"><h1>全部订单</h1><span class="small" id="ordersStatus" role="status">正在加载…</span></div>
@@ -80,7 +102,7 @@ async function page(id) {
   const tab = ['movieDetail', 'movieEditor'].includes(id) ? 'moviesAdmin' : id;
   document.querySelectorAll('nav button').forEach(button => button.classList.toggle('active', button.dataset.page === tab));
   window.scrollTo(0, 0);
-  if (id === 'moviesAdmin' || id === 'screeningsAdmin') await refresh();
+  if (['moviesAdmin', 'screeningsAdmin', 'hallsAdmin'].includes(id)) await refresh();
   if (id === 'ordersAdmin') await pollOrders();
   if (id === 'usersAdmin') {
     const users = await api('/api/admin/users');
@@ -105,21 +127,15 @@ function renderMovies() {
 async function refresh() {
   data = await api('/api/data');
   renderMovies();
-  const showId = $('#editShow').value;
-  const hallId = $('#hallToRename').value;
-  $('#movieOptions').innerHTML = data.movies.map(movie=>`<option value="${movie.id}">${esc(movie.title)}</option>`).join('');
-  const hallOptions = data.halls.map(hall=>`<option value="${hall.id}">${esc(hall.name)}</option>`).join('');
+  $('#movieOptions').innerHTML = data.movies.map(movie => `<option value="${movie.id}">${esc(movie.title)}</option>`).join('');
+  const hallOptions = data.halls.map(hall => `<option value="${hall.id}">${esc(hall.name)}</option>`).join('');
   $('#hallOptions').innerHTML = hallOptions;
-  $('#hallToRename').innerHTML = hallOptions;
-  $('#editShow').innerHTML = '<option value="">新增场次</option>' + data.screenings.map(show => {
-    const movie = data.movies.find(item => item.id === show.movie_id);
-    const hall = data.halls.find(item => item.id === show.hall_id);
-    return `<option value="${show.id}">${esc(show.starts_at)} · ${esc(hall.name)} · ${esc(movie.title)}</option>`;
-  }).join('');
-  if (data.screenings.some(show => String(show.id) === showId)) $('#editShow').value = showId;
-  if (data.halls.some(hall => String(hall.id) === hallId)) $('#hallToRename').value = hallId;
-  fillScreeningForm();
-  fillHallName();
+  const hallFilter = $('#showHallFilter');
+  const selectedHall = hallFilter.value;
+  hallFilter.innerHTML = '<option value="">全部影厅</option>' + hallOptions;
+  if (data.halls.some(hall => String(hall.id) === selectedHall)) hallFilter.value = selectedHall;
+  renderScreenings();
+  renderHalls();
 }
 $('#movieSearch').oninput = () => { if (data) renderMovies(); };
 
@@ -240,34 +256,108 @@ $('#movieForm').onsubmit = guard(async event => {
     submit.disabled = false;
   }
 });
-function fillScreeningForm() {
+const hallSizes = {small:'小型', medium:'中型', large:'大型'};
+
+function renderScreenings() {
+  const query = $('#showSearch').value.trim().toLocaleLowerCase();
+  const hallId = $('#showHallFilter').value;
+  const matches = data.screenings
+    .map(show => ({show, movie:data.movies.find(item => item.id === show.movie_id),
+                   hall:data.halls.find(item => item.id === show.hall_id)}))
+    .filter(({show,movie}) => (!hallId || String(show.hall_id) === hallId) &&
+      `${movie.title} ${show.starts_at} #${show.id}`.toLocaleLowerCase().includes(query))
+    .sort((a,b) => a.show.starts_at.localeCompare(b.show.starts_at));
+  const list = $('#screeningList');
+  list.innerHTML = matches.length ? matches.map(({show,movie,hall}) => `
+    <article class="card screening-card">
+      <div data-screening-poster="${show.id}"></div>
+      <div class="screening-info">
+        <span class="small">场次 #${show.id}</span>
+        <h2><button type="button" class="screening-film" onclick="showMovie(${movie.id})">${esc(movie.title)}</button></h2>
+        <p><time datetime="${esc(show.starts_at.replace(' ', 'T'))}">${esc(show.starts_at)}</time></p>
+        <p>${esc(hall.name)} · ¥${(show.price / 100).toFixed(2)}</p>
+        <div class="actions"><button type="button" onclick="openShow(${show.id})">编辑</button><button type="button" onclick="deleteShow(${show.id})">删除</button></div>
+      </div>
+    </article>`).join('') : '<p>暂无匹配的场次</p>';
+  const moviesByShow = new Map(matches.map(({show,movie}) => [String(show.id),movie]));
+  list.querySelectorAll('[data-screening-poster]').forEach(container =>
+    renderMoviePoster(container, moviesByShow.get(container.dataset.screeningPoster)));
+}
+function renderHalls() {
+  const query = $('#hallSearch').value.trim().toLocaleLowerCase();
+  const halls = data.halls.filter(hall => `${hall.name} ${hallSizes[hall.size]}`.toLocaleLowerCase().includes(query));
+  $('#hallList').innerHTML = table(['编号','影厅','规模','座位数','操作'], halls.map(hall => [
+    hall.id, esc(hall.name), hallSizes[hall.size], hall.seat_count,
+    `<div class="actions"><button type="button" onclick="openHall(${hall.id})">编辑</button><button type="button" onclick="deleteHall(${hall.id})">删除</button></div>`
+  ]));
+}
+function openShow(id) {
   const form = $('#showForm');
-  const show = data.screenings.find(item => String(item.id) === $('#editShow').value);
-  form.elements.movie_id.value = show?.movie_id ?? data.movies[0]?.id ?? '';
-  form.elements.hall_id.value = show?.hall_id ?? data.halls[0]?.id ?? '';
-  form.elements.starts_at.value = show ? show.starts_at.replace(' ', 'T') : '';
-  form.elements.price.value = show?.price ?? 2500;
+  form.reset();
+  const show = data.screenings.find(item => item.id === id);
+  form.elements.id.value = show?.id ?? '';
+  if (show) {
+    for (const key of ['movie_id','hall_id','price']) form.elements[key].value = show[key];
+    form.elements.starts_at.value = show.starts_at.replace(' ', 'T');
+  }
+  $('#showFormTitle').textContent = show ? '编辑场次' : '新增场次';
+  form.classList.remove('hidden');
+  form.elements.movie_id.focus();
 }
-function fillHallName() {
-  const hall = data.halls.find(item => String(item.id) === $('#hallToRename').value);
-  $('#hallName').value = hall?.name ?? '';
+function openHall(id) {
+  const form = $('#hallForm');
+  form.reset();
+  const hall = data.halls.find(item => item.id === id);
+  form.elements.id.value = hall?.id ?? '';
+  if (hall) {
+    form.elements.name.value = hall.name;
+    form.elements.size.value = hall.size;
+  }
+  $('#hallFormTitle').textContent = hall ? '编辑影厅' : '新增影厅';
+  form.classList.remove('hidden');
+  form.elements.name.focus();
 }
-$('#editShow').onchange = fillScreeningForm;
-$('#hallToRename').onchange = fillHallName;
-$('#showForm').onsubmit = guard(async event => {
-  event.preventDefault();
-  await api('/api/screening', Object.fromEntries(new FormData(event.currentTarget)));
+const deleteShow = guard(async id => {
+  if (!confirm('删除这个场次？已有订单的场次须保留。')) return;
+  await api('/api/screening', {id,action:'delete'});
+  $('#showForm').classList.add('hidden');
   await refresh();
-  toast('场次已保存');
+  toast('场次已删除');
 });
-$('#hallForm').onsubmit = guard(async event => {
-  event.preventDefault();
-  await api('/api/hall', Object.fromEntries(new FormData(event.currentTarget)));
+const deleteHall = guard(async id => {
+  if (!confirm('删除这个影厅及其座位？有关联场次的影厅须保留。')) return;
+  await api('/api/hall', {id,action:'delete'});
+  $('#hallForm').classList.add('hidden');
   await refresh();
-  toast('影厅已更新');
+  toast('影厅已删除');
 });
+$('#showSearch').oninput = () => { if (data) renderScreenings(); };
+$('#showHallFilter').onchange = renderScreenings;
+$('#hallSearch').oninput = () => { if (data) renderHalls(); };
+$('#addShow').onclick = () => { if (data) openShow(); };
+$('#addHall').onclick = () => { if (data) openHall(); };
+$('#cancelShow').onclick = () => $('#showForm').classList.add('hidden');
+$('#cancelHall').onclick = () => $('#hallForm').classList.add('hidden');
+for (const [formId, endpoint, message] of [
+  ['showForm','/api/screening','场次已保存'], ['hallForm','/api/hall','影厅已保存']
+]) {
+  $(`#${formId}`).onsubmit = guard(async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const submit = form.querySelector('.primary');
+    submit.disabled = true;
+    try {
+      await api(endpoint, Object.fromEntries(new FormData(form)));
+      form.classList.add('hidden');
+      await refresh();
+      toast(message);
+    } finally {
+      submit.disabled = false;
+    }
+  });
+}
 function renderLab(r){if(!r.queries)return;let last=r.queries.filter(x=>x.n===100000&&x.tables===1),speed=(last[0].median_ms/last[1].median_ms).toFixed(1);$('#labResults').innerHTML=`<div class="stats"><div class="card"><strong>100,000</strong><span>最大合成订单规模</span></div><div class="card"><strong>${speed}×</strong><span>10万行单表索引加速比</span></div><div class="card"><strong>18</strong><span>查询对照实验组合</span></div><div class="card"><strong>${r.races.at(-1).success} / 50</strong><span>50人争抢成功人数</span></div></div><div class="notice">${esc(r.method)}<br>测量时间：${esc(r.generated_at)} · ${esc(r.engine)}<br>实验订单表使用简化字段，独立于业务数据库；结果不能直接作为生产环境容量指标。</div><div class="card scroll"><h2>查询性能对比 <span class="small">单位 ms · 越低越好</span></h2>${table(['订单数','辅助索引','查询表数','返回行数','中位数','P95'],r.queries.map(x=>[x.n.toLocaleString(),x.indexed?'<span class="pill">已建立</span>':'未建立',x.tables,x.returned,`<span class="bar" style="width:${Math.min(110,x.median_ms*15)}px"></span>${x.median_ms}`,x.p95_ms]))}</div><div class="card scroll" style="margin-top:20px"><h2>写操作对比</h2><p class="small">3 次预热 + 21 次测量，每次回滚以保持数据相同。仅计 SQL 执行，不含 BEGIN、COMMIT 或 ROLLBACK；不代表事务持久化耗时。</p>${table(['订单数','辅助索引','操作','影响行数','中位数 ms'],r.crud.map(x=>[x.n,x.indexed?'已建立':'未建立',x.operation,x.affected,x.median_ms]))}</div><div class="card scroll" style="margin-top:20px"><h2>并发抢座：同一个场次，同一个座位</h2>${table(['策略','并发人数','成功','冲突','其他错误','有效订单数','总耗时 ms'],r.races.map(x=>[x.mode,x.workers,x.success,x.conflict,x.errors,x.active_orders,x.elapsed_ms]))}<p class="small">错误示范通过屏障强制所有线程先完成查询，再写入，用于复现竞态；不是自然流量的超售概率。正确方案使用独立连接、同步起跑、数据库事务和唯一约束。每组运行一次。</p></div><details><summary>查看执行计划与 SQL</summary>${r.queries.map(x=>`<pre>${x.n} 行 / ${x.tables} 表 / 索引 ${x.indexed}\n${esc(x.sql)}\n参数：[42]\n${esc(x.plan.join('\n'))}</pre>`).join('')}</details><div class="notice">观察结论：索引收益取决于选择性和数据规模；关联表数不能独立决定耗时，应结合执行计划与返回行数；正确性由数据库约束保证，吞吐量仍受单写者限制。写操作还需要考虑索引维护与提交成本。</div>`}
 $('#run').onclick=guard(async()=>{let b=$('#run');b.disabled=true;b.textContent='实验运行中…';try{renderLab(await api('/api/experiment'));toast('实验完成，已保存 JSON 与 CSV')}finally{b.disabled=false;b.textContent='重新运行真实实验 ↗'}});
-$('#entities').innerHTML=[['users · 用户','PK id','name'],['movies · 电影','PK id','title / duration / genre / description'],['halls · 影厅','PK id','UNIQUE name'],['seats · 座位','PK id · FK hall_id','UNIQUE(hall_id,row_no,col_no)'],['screenings · 场次','PK id · FK movie_id, hall_id','starts_at / price（分）'],['orders · 订单','PK id · FK user_id','复合 FK (screening_id,hall_id)','复合 FK (seat_id,hall_id)','status / amount / created_at / booking_id'],['refunds · 退款流水','PK id · UNIQUE FK order_id','amount / created_at']].map(x=>`<div class="card"><h3>${x[0]}</h3>${x.slice(1).map(t=>`<code>${t}</code>`).join('')}</div>`).join('');guard(()=>page('moviesAdmin'))();
+$('#entities').innerHTML=[['users · 用户','PK id','name'],['movies · 电影','PK id','title / duration / genre / description'],['halls · 影厅','PK id','UNIQUE name · size'],['seats · 座位','PK id · FK hall_id','UNIQUE(hall_id,row_no,col_no)'],['screenings · 场次','PK id · FK movie_id, hall_id','starts_at / price（分）'],['orders · 订单','PK id · FK user_id','复合 FK (screening_id,hall_id)','复合 FK (seat_id,hall_id)','status / amount / created_at / booking_id'],['refunds · 退款流水','PK id · UNIQUE FK order_id','amount / created_at']].map(x=>`<div class="card"><h3>${x[0]}</h3>${x.slice(1).map(t=>`<code>${t}</code>`).join('')}</div>`).join('');guard(()=>page('moviesAdmin'))();
 $('#logout').onclick=guard(async()=>{await api('/api/admin/logout',{});window.location.replace('/admin')});
 </script></html>

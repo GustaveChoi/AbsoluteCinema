@@ -13,3 +13,11 @@
 .poster img{position:absolute;inset:0;z-index:2;width:100%;height:100%;object-fit:contain;background:var(--bg)}
 
 .admin-poster{max-width:360px;margin:12px 0 18px}
+
+.screening-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:16px}
+.screening-card{display:grid;grid-template-columns:92px minmax(0,1fr);gap:16px;align-items:start}
+.screening-card .poster{width:100%;height:auto;aspect-ratio:2/3;padding:8px}
+.screening-card .poster strong{font-size:14px;letter-spacing:0}
+.screening-info h2,.screening-info p{margin:0 0 6px}
+.screening-film{padding:0;border:0;background:transparent;text-align:left;font-size:inherit;font-weight:inherit;color:inherit}
+.screening-film:hover{text-decoration:underline}
