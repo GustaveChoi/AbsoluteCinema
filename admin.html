@@ -1,7 +1,8 @@
 <!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Campus Cinema · 影院管理</title>
 <link rel="stylesheet" href="/cinema.css">
 <header><div class="brand"><b>◉</b>Campus Cinema</div><div class="tag">DATABASE SYSTEM / 2026.11.19</div><button id="logout">退出登录</button></header>
-<div class="shell"><aside><nav><button class="active" data-page="moviesAdmin">电影管理</button><button data-page="screeningsAdmin">场次管理</button><button data-page="hallsAdmin">影厅管理</button><button data-page="ordersAdmin">订单</button><button data-page="usersAdmin">用户</button><button data-page="lab">性能实验室</button><button data-page="model">ER 模型与 SQL</button></nav></aside><main>
+<!-- LAN access -->
+<div class="shell"><aside><nav><button class="active" data-page="moviesAdmin">电影管理</button><button data-page="screeningsAdmin">场次管理</button><button data-page="hallsAdmin">影厅管理</button><button data-page="ordersAdmin">订单</button><button data-page="usersAdmin">用户</button><button data-page="lab">模拟实验</button><button data-page="model">ER</button></nav></aside><main>
 <section id="moviesAdmin">
   <div class="top"><h1>电影管理</h1><button class="primary" id="addMovie">添加电影</button></div>
   <div class="card">
@@ -50,11 +51,11 @@
     <h2 id="hallFormTitle"></h2><input type="hidden" name="id">
     <div class="formgrid">
       <div><label for="hallName">影厅名称</label><input name="name" id="hallName" required></div>
-      <div><label for="hallSize">规模</label><select name="size" id="hallSize"><option value="small">小型</option><option value="medium" selected>中型</option><option value="large">大型</option></select></div>
+      <div><label for="hallSeatCount">座位数</label><input type="number" name="seat_count" id="hallSeatCount" min="1" max="500" step="1" value="100" required></div>
     </div>
     <div class="actions admin-block"><button class="primary">保存影厅</button><button type="button" id="cancelHall">取消</button></div>
   </form>
-  <label for="hallSearch">搜索影厅</label><input id="hallSearch" type="search" placeholder="影厅名称或规模">
+  <label for="hallSearch">搜索影厅</label><input id="hallSearch" type="search" placeholder="影厅名称或座位数">
   <div class="card scroll admin-block" id="hallList"></div>
 </section>
 <section id="ordersAdmin" class="hidden">
@@ -65,27 +66,237 @@
   <div class="top"><h1>注册用户</h1></div>
   <div class="card scroll" id="userTable"></div>
 </section>
-<section id="lab" class="hidden"><div class="top"><div><div class="eyebrow">DATABASE BENCHMARK</div><h1>让数据回答性能问题。</h1><p>索引 × 数据量 × 关联表数，以及多人抢同一张票。</p></div><button class="primary" id="run">重新运行真实实验 ↗</button></div><div id="labResults"><p>尚无结果，请运行实验。</p></div></section>
-<section id="model" class="hidden"><div class="eyebrow">DATA ARCHITECTURE</div><h1>从一张票，到关系模型。</h1><p>一条订单记录对应一张票，多座通过购票单号关联。退款流水关联原票。</p><svg viewBox="0 0 900 190" role="img" aria-label="ER关系图" style="width:100%;background:#141c25;border-radius:14px;margin:15px 0"><g stroke="#8ea465" stroke-width="2" fill="none"><path d="M150 50H350M450 50H750V130M150 140H350M450 140H650M400 75V115"/></g><g fill="#25332c" stroke="#819c55"><rect x="30" y="25" width="120" height="50" rx="8"/><rect x="350" y="25" width="120" height="50" rx="8"/><rect x="700" y="25" width="120" height="50" rx="8"/><rect x="30" y="115" width="120" height="50" rx="8"/><rect x="350" y="115" width="120" height="50" rx="8"/><rect x="650" y="115" width="170" height="50" rx="8"/></g><g fill="#edf2f5" text-anchor="middle" font-size="17"><text x="90" y="56">电影</text><text x="410" y="56">场次</text><text x="760" y="56">影厅</text><text x="90" y="146">用户</text><text x="410" y="146">订单</text><text x="735" y="146">座位</text></g><g fill="#d9f577" font-size="13"><text x="210" y="43">1 → N</text><text x="560" y="43">N ← 1</text><text x="210" y="133">1 → N</text><text x="520" y="133">N ← 1</text><text x="425" y="101">1 → N</text><text x="830" y="101">1 → N</text></g></svg><div class="er" id="entities"></div><div class="notice">核心不变量：同一场次的同一座位，最多存在一条 pending / paid 订单。复合外键确保座位和场次属于同一影厅；cancelled / refunded 订单保留历史，不占用座位。</div><h2>SQL 实例</h2><pre>-- READ：三表查询
-SELECT o.id, u.name, s.starts_at FROM orders o
-JOIN users u ON u.id=o.user_id
-JOIN screenings s ON s.id=o.screening_id WHERE o.user_id=1;
-
--- CREATE / UPDATE / DELETE：电影维护
-INSERT INTO movies(title,duration,genre,description) VALUES ('新电影',120,'剧情','演示');
-UPDATE movies SET duration=125 WHERE id=4;
-DELETE FROM movies WHERE id=4; -- 已有场次引用时由外键阻止
-
--- 防重复售票：SQLite 部分唯一索引 + 写事务
-CREATE UNIQUE INDEX uq_active_seat ON orders(screening_id,seat_id)
-WHERE status IN ('pending','paid');
-BEGIN IMMEDIATE;
-INSERT INTO orders(user_id,screening_id,hall_id,seat_id,amount)
-VALUES (1,1,1,8,2500);
-COMMIT;
-
--- 取消未支付订单，保留历史并释放座位
-UPDATE orders SET status='cancelled' WHERE id=1 AND status='pending';</pre><div class="notice">技术边界：本 Demo 使用 SQLite，写事务串行化；不是 MySQL 行锁压测。后续可迁移 MySQL，使用独立场次座位库存表、条件 UPDATE 和事务实现锁座。MongoDB 为可选扩展；本阶段不搭建 Hadoop。</div></section>
+<section id="lab" class="hidden">
+  <div class="top">
+    <div>
+      <h1>模拟实验</h1>
+      <p>用模拟订单测量查找订单要多久，看看数据量、索引和关联表数带来什么变化。</p>
+    </div>
+    <button class="primary" id="run">运行实验</button>
+  </div>
+  <p class="small">实验在临时数据库中运行，影院的购票记录不会受影响。</p>
+  <div id="labResults"><p>暂无结果，点击「运行实验」开始测量。</p></div>
+</section>
+<section id="model" class="hidden">
+<h1>ER</h1>
+<p>一条订单记录对应一张票，多座通过购票单号关联。退款流水关联原票。</p>
+<p class="small">矩形表示实体，菱形表示联系，椭圆表示属性，下划线标出主键。线端数字表示对侧一条记录能关联本侧多少条记录。1 表示恰好一条，0..1 表示零或一条，0..N 表示零到多条。</p>
+<div class="er-diagram" tabindex="0" role="region" aria-label="影院数据库 ER 图">
+<svg viewBox="0 0 1110 780" role="img" aria-labelledby="er-title er-desc">
+<title id="er-title">校园影院数据库 ER 图</title>
+<desc id="er-desc">电影安排场次并可配有海报。影厅包含座位并放映场次。订单关联用户、场次与座位，并可产生一条退款记录。</desc>
+<g class="er-links">
+  <path d="M160 145L52 56"/>
+  <path d="M160 145L160 56"/>
+  <path d="M160 145L268 56"/>
+  <path d="M515 145L407 56"/>
+  <path d="M515 145L515 56"/>
+  <path d="M515 145L623 56"/>
+  <path d="M890 145L836 56"/>
+  <path d="M890 145L944 56"/>
+  <path d="M160 400L106 505"/>
+  <path d="M160 400L214 505"/>
+  <path d="M515 400L392 324"/>
+  <path d="M515 400L377 400"/>
+  <path d="M515 400L392 476"/>
+  <path d="M890 400L1045 325"/>
+  <path d="M890 400L1045 375"/>
+  <path d="M890 400L1045 425"/>
+  <path d="M890 400L1045 475"/>
+  <path d="M515 655L407 741"/>
+  <path d="M515 655L515 741"/>
+  <path d="M515 655L623 741"/>
+  <path d="M890 655L836 741"/>
+  <path d="M890 655L944 741"/>
+  <path d="M226 145H449"/>
+  <path d="M160 168V377"/>
+  <path d="M515 168V377"/>
+  <path d="M515 423V632"/>
+  <path d="M581 145H710V400H824"/>
+  <path d="M890 168V377"/>
+  <path d="M581 655H720V416H824"/>
+  <path d="M890 423V632"/>
+</g>
+<g class="er-entities">
+  <g transform="translate(160 145)">
+    <rect x="-66" y="-23" width="132" height="46"/>
+    <text>电影 · movies</text>
+  </g>
+  <g transform="translate(515 145)">
+    <rect x="-66" y="-23" width="132" height="46"/>
+    <text>场次 · screenings</text>
+  </g>
+  <g transform="translate(890 145)">
+    <rect x="-66" y="-23" width="132" height="46"/>
+    <text>用户 · users</text>
+  </g>
+  <g transform="translate(160 400)">
+    <rect x="-66" y="-23" width="132" height="46"/>
+    <text>海报 · movie_posters</text>
+  </g>
+  <g transform="translate(515 400)">
+    <rect x="-66" y="-23" width="132" height="46"/>
+    <text>影厅 · halls</text>
+  </g>
+  <g transform="translate(890 400)">
+    <rect x="-66" y="-23" width="132" height="46"/>
+    <text>订单 · orders</text>
+  </g>
+  <g transform="translate(515 655)">
+    <rect x="-66" y="-23" width="132" height="46"/>
+    <text>座位 · seats</text>
+  </g>
+  <g transform="translate(890 655)">
+    <rect x="-66" y="-23" width="132" height="46"/>
+    <text>退款 · refunds</text>
+  </g>
+</g>
+<g class="er-attributes">
+  <g transform="translate(52 56)">
+    <ellipse rx="49" ry="18"/>
+    <text class="er-key">电影 ID</text>
+  </g>
+  <g transform="translate(160 56)">
+    <ellipse rx="49" ry="18"/>
+    <text>片名</text>
+  </g>
+  <g transform="translate(268 56)">
+    <ellipse rx="49" ry="18"/>
+    <text>片长</text>
+  </g>
+  <g transform="translate(407 56)">
+    <ellipse rx="49" ry="18"/>
+    <text class="er-key">场次 ID</text>
+  </g>
+  <g transform="translate(515 56)">
+    <ellipse rx="49" ry="18"/>
+    <text>开映时间</text>
+  </g>
+  <g transform="translate(623 56)">
+    <ellipse rx="49" ry="18"/>
+    <text>票价</text>
+  </g>
+  <g transform="translate(836 56)">
+    <ellipse rx="49" ry="18"/>
+    <text class="er-key">用户 ID</text>
+  </g>
+  <g transform="translate(944 56)">
+    <ellipse rx="49" ry="18"/>
+    <text>用户名</text>
+  </g>
+  <g transform="translate(106 505)">
+    <ellipse rx="49" ry="18"/>
+    <text class="er-key">电影 ID</text>
+  </g>
+  <g transform="translate(214 505)">
+    <ellipse rx="49" ry="18"/>
+    <text>图片类型</text>
+  </g>
+  <g transform="translate(392 324)">
+    <ellipse rx="49" ry="18"/>
+    <text class="er-key">影厅 ID</text>
+  </g>
+  <g transform="translate(377 400)">
+    <ellipse rx="49" ry="18"/>
+    <text>厅名</text>
+  </g>
+  <g transform="translate(392 476)">
+    <ellipse rx="49" ry="18"/>
+    <text>座位总数</text>
+  </g>
+  <g transform="translate(1045 325)">
+    <ellipse rx="49" ry="18"/>
+    <text class="er-key">票号</text>
+  </g>
+  <g transform="translate(1045 375)">
+    <ellipse rx="49" ry="18"/>
+    <text>购票单号</text>
+  </g>
+  <g transform="translate(1045 425)">
+    <ellipse rx="49" ry="18"/>
+    <text>状态</text>
+  </g>
+  <g transform="translate(1045 475)">
+    <ellipse rx="49" ry="18"/>
+    <text>金额</text>
+  </g>
+  <g transform="translate(407 741)">
+    <ellipse rx="49" ry="18"/>
+    <text class="er-key">座位 ID</text>
+  </g>
+  <g transform="translate(515 741)">
+    <ellipse rx="49" ry="18"/>
+    <text>排号</text>
+  </g>
+  <g transform="translate(623 741)">
+    <ellipse rx="49" ry="18"/>
+    <text>列号</text>
+  </g>
+  <g transform="translate(836 741)">
+    <ellipse rx="49" ry="18"/>
+    <text class="er-key">退款 ID</text>
+  </g>
+  <g transform="translate(944 741)">
+    <ellipse rx="49" ry="18"/>
+    <text>退款金额</text>
+  </g>
+</g>
+<g class="er-relationships">
+  <g transform="translate(338 145)">
+    <polygon points="0,-27 49,0 0,27 -49,0"/>
+    <text>安排</text>
+  </g>
+  <g transform="translate(160 270)">
+    <polygon points="0,-27 49,0 0,27 -49,0"/>
+    <text>配有</text>
+  </g>
+  <g transform="translate(515 270)">
+    <polygon points="0,-27 49,0 0,27 -49,0"/>
+    <text>放映</text>
+  </g>
+  <g transform="translate(515 530)">
+    <polygon points="0,-27 49,0 0,27 -49,0"/>
+    <text>包含</text>
+  </g>
+  <g transform="translate(710 270)">
+    <polygon points="0,-27 49,0 0,27 -49,0"/>
+    <text>出票</text>
+  </g>
+  <g transform="translate(890 270)">
+    <polygon points="0,-27 49,0 0,27 -49,0"/>
+    <text>购买</text>
+  </g>
+  <g transform="translate(720 530)">
+    <polygon points="0,-27 49,0 0,27 -49,0"/>
+    <text>对应</text>
+  </g>
+  <g transform="translate(890 530)">
+    <polygon points="0,-27 49,0 0,27 -49,0"/>
+    <text>退款</text>
+  </g>
+</g>
+<g class="er-cardinality">
+  <text x="240" y="135">1</text>
+  <text x="436" y="135">0..N</text>
+  <text x="179" y="190">1</text>
+  <text x="184" y="365">0..1</text>
+  <text x="540" y="190">0..N</text>
+  <text x="535" y="365">1</text>
+  <text x="535" y="446">1</text>
+  <text x="540" y="620">0..N</text>
+  <text x="595" y="135">1</text>
+  <text x="801" y="390">0..N</text>
+  <text x="909" y="190">1</text>
+  <text x="915" y="365">0..N</text>
+  <text x="595" y="645">1</text>
+  <text x="800" y="437">0..N</text>
+  <text x="909" y="446">1</text>
+  <text x="914" y="620">0..1</text>
+</g>
+</svg>
+</div>
+<div class="er" id="entities"></div><div class="notice">核心不变量：同一场次的同一座位，最多存在一条 pending / paid 订单。复合外键确保座位和场次属于同一影厅；cancelled / refunded 订单保留历史，不占用座位。</div>
+</section>
 </main></div><div id="toast" class="hidden" role="status"></div>
 <script>
 const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));let data,toastTimer;
@@ -256,7 +467,6 @@ $('#movieForm').onsubmit = guard(async event => {
     submit.disabled = false;
   }
 });
-const hallSizes = {small:'小型', medium:'中型', large:'大型'};
 
 function renderScreenings() {
   const query = $('#showSearch').value.trim().toLocaleLowerCase();
@@ -275,7 +485,7 @@ function renderScreenings() {
         <span class="small">场次 #${show.id}</span>
         <h2><button type="button" class="screening-film" onclick="showMovie(${movie.id})">${esc(movie.title)}</button></h2>
         <p><time datetime="${esc(show.starts_at.replace(' ', 'T'))}">${esc(show.starts_at)}</time></p>
-        <p>${esc(hall.name)} · ¥${(show.price / 100).toFixed(2)}</p>
+        <p>${esc(hall.name)} · ${hall.seat_count} 座 · ¥${(show.price / 100).toFixed(2)}</p>
         <div class="actions"><button type="button" onclick="openShow(${show.id})">编辑</button><button type="button" onclick="deleteShow(${show.id})">删除</button></div>
       </div>
     </article>`).join('') : '<p>暂无匹配的场次</p>';
@@ -285,9 +495,9 @@ function renderScreenings() {
 }
 function renderHalls() {
   const query = $('#hallSearch').value.trim().toLocaleLowerCase();
-  const halls = data.halls.filter(hall => `${hall.name} ${hallSizes[hall.size]}`.toLocaleLowerCase().includes(query));
-  $('#hallList').innerHTML = table(['编号','影厅','规模','座位数','操作'], halls.map(hall => [
-    hall.id, esc(hall.name), hallSizes[hall.size], hall.seat_count,
+  const halls = data.halls.filter(hall => `${hall.name} ${hall.seat_count}`.toLocaleLowerCase().includes(query));
+  $('#hallList').innerHTML = table(['编号','影厅','座位数','操作'], halls.map(hall => [
+    hall.id, esc(hall.name), hall.seat_count,
     `<div class="actions"><button type="button" onclick="openHall(${hall.id})">编辑</button><button type="button" onclick="deleteHall(${hall.id})">删除</button></div>`
   ]));
 }
@@ -311,7 +521,7 @@ function openHall(id) {
   form.elements.id.value = hall?.id ?? '';
   if (hall) {
     form.elements.name.value = hall.name;
-    form.elements.size.value = hall.size;
+    form.elements.seat_count.value = hall.seat_count;
   }
   $('#hallFormTitle').textContent = hall ? '编辑影厅' : '新增影厅';
   form.classList.remove('hidden');
@@ -356,8 +566,86 @@ for (const [formId, endpoint, message] of [
     }
   });
 }
-function renderLab(r){if(!r.queries)return;let last=r.queries.filter(x=>x.n===100000&&x.tables===1),speed=(last[0].median_ms/last[1].median_ms).toFixed(1);$('#labResults').innerHTML=`<div class="stats"><div class="card"><strong>100,000</strong><span>最大合成订单规模</span></div><div class="card"><strong>${speed}×</strong><span>10万行单表索引加速比</span></div><div class="card"><strong>18</strong><span>查询对照实验组合</span></div><div class="card"><strong>${r.races.at(-1).success} / 50</strong><span>50人争抢成功人数</span></div></div><div class="notice">${esc(r.method)}<br>测量时间：${esc(r.generated_at)} · ${esc(r.engine)}<br>实验订单表使用简化字段，独立于业务数据库；结果不能直接作为生产环境容量指标。</div><div class="card scroll"><h2>查询性能对比 <span class="small">单位 ms · 越低越好</span></h2>${table(['订单数','辅助索引','查询表数','返回行数','中位数','P95'],r.queries.map(x=>[x.n.toLocaleString(),x.indexed?'<span class="pill">已建立</span>':'未建立',x.tables,x.returned,`<span class="bar" style="width:${Math.min(110,x.median_ms*15)}px"></span>${x.median_ms}`,x.p95_ms]))}</div><div class="card scroll" style="margin-top:20px"><h2>写操作对比</h2><p class="small">3 次预热 + 21 次测量，每次回滚以保持数据相同。仅计 SQL 执行，不含 BEGIN、COMMIT 或 ROLLBACK；不代表事务持久化耗时。</p>${table(['订单数','辅助索引','操作','影响行数','中位数 ms'],r.crud.map(x=>[x.n,x.indexed?'已建立':'未建立',x.operation,x.affected,x.median_ms]))}</div><div class="card scroll" style="margin-top:20px"><h2>并发抢座：同一个场次，同一个座位</h2>${table(['策略','并发人数','成功','冲突','其他错误','有效订单数','总耗时 ms'],r.races.map(x=>[x.mode,x.workers,x.success,x.conflict,x.errors,x.active_orders,x.elapsed_ms]))}<p class="small">错误示范通过屏障强制所有线程先完成查询，再写入，用于复现竞态；不是自然流量的超售概率。正确方案使用独立连接、同步起跑、数据库事务和唯一约束。每组运行一次。</p></div><details><summary>查看执行计划与 SQL</summary>${r.queries.map(x=>`<pre>${x.n} 行 / ${x.tables} 表 / 索引 ${x.indexed}\n${esc(x.sql)}\n参数：[42]\n${esc(x.plan.join('\n'))}</pre>`).join('')}</details><div class="notice">观察结论：索引收益取决于选择性和数据规模；关联表数不能独立决定耗时，应结合执行计划与返回行数；正确性由数据库约束保证，吞吐量仍受单写者限制。写操作还需要考虑索引维护与提交成本。</div>`}
-$('#run').onclick=guard(async()=>{let b=$('#run');b.disabled=true;b.textContent='实验运行中…';try{renderLab(await api('/api/experiment'));toast('实验完成，已保存 JSON 与 CSV')}finally{b.disabled=false;b.textContent='重新运行真实实验 ↗'}});
-$('#entities').innerHTML=[['users · 用户','PK id','name'],['movies · 电影','PK id','title / duration / genre / description'],['halls · 影厅','PK id','UNIQUE name · size'],['seats · 座位','PK id · FK hall_id','UNIQUE(hall_id,row_no,col_no)'],['screenings · 场次','PK id · FK movie_id, hall_id','starts_at / price（分）'],['orders · 订单','PK id · FK user_id','复合 FK (screening_id,hall_id)','复合 FK (seat_id,hall_id)','status / amount / created_at / booking_id'],['refunds · 退款流水','PK id · UNIQUE FK order_id','amount / created_at']].map(x=>`<div class="card"><h3>${x[0]}</h3>${x.slice(1).map(t=>`<code>${t}</code>`).join('')}</div>`).join('');guard(()=>page('moviesAdmin'))();
+const orderCounts = new Intl.NumberFormat('zh-CN');
+const sampleTime = ms => ms.toFixed(5).replace(/0+$/, '').replace(/\.$/, '');
+const indexLabel = indexed => indexed ? '有' : '无';
+
+function renderLab(result) {
+  const results = $('#labResults');
+  if (!result.queries?.length) {
+    results.innerHTML = '<p>暂无结果，点击「运行实验」开始测量。</p>';
+    return;
+  }
+
+  const {queries, races} = result;
+  const findQuery = (n, indexed, tables) => queries.find(row =>
+    row.n === n && row.indexed === indexed && row.tables === tables);
+  const oneTable = findQuery(100000, false, 1);
+  const indexed = findQuery(100000, true, 1);
+  const fastest = indexed.median_ms < oneTable.median_ms ? '有索引的一组用时更短'
+    : indexed.median_ms > oneTable.median_ms ? '无索引的一组用时更短' : '两组用时相同';
+  const sizes = [1000, 10000, 100000].map(n => sampleTime(findQuery(n, false, 1).median_ms));
+  const joins = [1, 2, 3].map(n => sampleTime(findQuery(100000, false, n).median_ms));
+
+  results.innerHTML = `
+    <div class="card admin-block">
+      <h2>查询时间对比</h2>
+      <p>用 ${queries.length} 组实验比较不同订单数量、索引设置和关联表数下，查找同一位用户的订单要多久。</p>
+      <div class="scroll">${table(
+        ['库内订单数', '用户索引', '关联表数', '找到的订单', '典型用时（毫秒）', 'P95（毫秒）'],
+        queries.map(row => [orderCounts.format(row.n), indexLabel(row.indexed), row.tables,
+          orderCounts.format(row.returned), sampleTime(row.median_ms), sampleTime(row.p95_ms)])
+      )}</div>
+    </div>
+    <div class="card admin-block">
+      <h2>这次结果怎么看</h2>
+      <ul>
+        <li><strong>比较索引</strong> · 固定 10 万条订单、只查订单表。无索引用时 ${sampleTime(oneTable.median_ms)} 毫秒，有索引用时 ${sampleTime(indexed.median_ms)} 毫秒。本次${fastest}。</li>
+        <li><strong>比较数据量</strong> · 固定无用户索引、只查订单表。1 千、1 万、10 万条订单分别用时 ${sizes.join('、')} 毫秒。数据变多时，符合条件的订单也变多，查找和读取结果的时间都计入了测量。</li>
+        <li><strong>比较关联表数</strong> · 固定 10 万条订单、无用户索引。查一张、两张、三张表分别用时 ${joins.join('、')} 毫秒。这组数字反映本次查询的实际开销，换一种查法或数据分布可能得到不同结果。</li>
+      </ul>
+    </div>
+    <div class="card scroll admin-block">
+      <h2>并发购票冲突测试</h2>
+      <p>模拟多位买家同时提交同一场次、同一座位的订单。「有效订单」表示测试结束后仍占用该座位的订单数，预期最多一条。</p>
+      ${table(['并发控制策略', '同时下单人数', '下单成功', '座位冲突', '其他错误', '有效订单', '总用时（毫秒）'],
+        races.map(row => [row.mode.startsWith('错误示范') ? '无唯一约束' : '事务与唯一约束',
+          row.workers, row.success, row.conflict, row.errors, row.active_orders, row.elapsed_ms]))}
+      <p class="small">「无唯一约束」组让所有买家先查到同一个空座，再根据各自查到的结果提交订单。写入时没有防重约束，因此同一座位可能出现多条有效订单。</p>
+    </div>
+    <details class="admin-block">
+      <summary>实验具体是怎么做的？</summary>
+      <h3>并发购票怎么模拟</h3>
+      <p>程序用多个 Python 线程模拟买家，每人使用独立的数据库连接，都提交同一场次、同一个座位的订单。</p>
+      <ol>
+        <li><strong>无唯一约束</strong> · 先让 20 位买家都查到这个座位是空的，等所有人查完再提交。写入时缺少防重复占座的约束，同一座位可能留下多条有效订单。</li>
+        <li><strong>事务与唯一约束</strong> · 买家同时开始，调用学生端使用的下单逻辑。数据库只允许同场同座保留一条有效订单，其他请求会收到座位冲突。</li>
+      </ol>
+      <p>这个对照展示了为什么选座图显示空位之后，提交时还要再由数据库防止重复占座。实验使用临时数据，影院订单留在原数据库。</p>
+    </details>
+    <details class="admin-block">
+      <summary>查看测量方法、SQL 和执行计划</summary>
+      <p class="small">测量时间 ${esc(result.generated_at)} · ${esc(result.engine)}</p>
+      <p class="small">${esc(result.method)}</p>
+      ${queries.map(row => `<pre>${orderCounts.format(row.n)} 条订单 / ${row.tables} 张表 / 用户索引 ${indexLabel(row.indexed)}
+${esc(row.sql)}
+查询用户编号 ${esc(row.params.join(', '))}
+${esc(row.plan.join('\n'))}</pre>`).join('')}
+    </details>`;
+}
+
+$('#run').onclick = guard(async () => {
+  const button = $('#run');
+  button.disabled = true;
+  button.textContent = '实验运行中…';
+  try {
+    renderLab(await api('/api/experiment', {}));
+    toast('实验完成，已更新页面和对比表');
+  } finally {
+    button.disabled = false;
+    button.textContent = '运行实验';
+  }
+});
+$('#entities').innerHTML=[['users · 用户','PK id','name'],['movies · 电影','PK id','title / duration / genre / description'],['halls · 影厅','PK id','UNIQUE name','seat_count'],['seats · 座位','PK id · FK hall_id','UNIQUE(hall_id,row_no,col_no)'],['screenings · 场次','PK id · FK movie_id, hall_id','starts_at / price（分）'],['orders · 订单','PK id · FK user_id','复合 FK (screening_id,hall_id)','复合 FK (seat_id,hall_id)','status / amount / created_at / booking_id'],['refunds · 退款流水','PK id · UNIQUE FK order_id','amount / created_at']].map(x=>`<div class="card"><h3>${x[0]}</h3>${x.slice(1).map(t=>`<code>${t}</code>`).join('')}</div>`).join('');guard(()=>page('moviesAdmin'))();
 $('#logout').onclick=guard(async()=>{await api('/api/admin/logout',{});window.location.replace('/admin')});
 </script></html>

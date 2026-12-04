@@ -182,19 +182,39 @@ class DemoTest(unittest.TestCase):
 
     def test_hall_and_screening_crud(self):
         admin = self.login()
-        self.assertEqual(self.req('/api/hall', {'name':'CRUD hall','size':'small'}, admin)[0], 200)
+        self.assertEqual(self.req('/api/hall', {'name':'CRUD hall','seat_count':60}, admin)[0], 200)
         hall = next(h for h in self.req('/api/data', cookie=admin)[1]['halls'] if h['name'] == 'CRUD hall')
         hall_id = hall['id']
-        self.assertEqual((hall['size'], hall['seat_count']), ('small', 60))
-        self.assertEqual(self.req('/api/hall', {'id':hall_id,'name':'Renamed hall','size':'large'}, admin)[0], 200)
+        self.assertEqual(hall['seat_count'], 60)
+        self.assertNotIn('size', hall)
+        self.assertEqual(self.req('/api/hall', {'id':hall_id,'name':'Renamed hall','seat_count':'73'}, admin)[0], 200)
         hall = next(h for h in self.req('/api/data', cookie=admin)[1]['halls'] if h['id'] == hall_id)
-        self.assertEqual((hall['name'], hall['size'], hall['seat_count']), ('Renamed hall', 'large', 60))
+        self.assertEqual((hall['name'], hall['seat_count']), ('Renamed hall', 73))
         show = {'movie_id':1,'hall_id':hall_id,'starts_at':'2035-01-02T12:00','price':2500}
         self.assertEqual(self.req('/api/screening', show, admin)[0], 200)
         catalog = self.req('/api/data', cookie=admin)[1]
         screening = next(s for s in catalog['screenings'] if s['hall_id'] == hall_id)
         self.assertTrue(next(m['has_poster'] for m in catalog['movies'] if m['id'] == screening['movie_id']))
         self.assertEqual(self.req('/api/screening', {**show,'id':screening['id'],'price':3000}, admin)[0], 200)
+        seat_url = f"/api/seats?screening={screening['id']}"
+        seats = self.req(seat_url)[1]
+        self.assertEqual(len(seats), 73)
+        self.assertEqual((seats[-1]['row_no'], seats[-1]['col_no']), (8, 3))
+        edit = {'id':hall_id,'name':'Renamed hall','seat_count':65}
+        self.assertEqual(self.req('/api/hall', edit, admin)[0], 200)
+        self.assertEqual(self.req(seat_url)[1], seats[:65])
+        self.assertEqual(self.req('/api/hall', {**edit, 'seat_count':65.5}, admin)[0], 400)
+        code, booking = self.req('/api/book', {'user':1,'screening':screening['id'],
+                                              'seats':[seats[64]['id']]})
+        self.assertEqual(code, 200)
+        self.assertEqual(self.req('/api/hall', {**edit, 'seat_count':63}, admin)[0], 409)
+        after = self.req(seat_url)[1]
+        self.assertEqual([seat['id'] for seat in after], [seat['id'] for seat in seats[:65]])
+        self.assertEqual(after[-1]['order_id'], booking['id'])
+        with app.connect() as db:
+            self.assertEqual(db.execute('SELECT seat_count FROM halls WHERE id=?',
+                                        (hall_id,)).fetchone()[0], 65)
+            db.execute('DELETE FROM orders WHERE id=?', (booking['id'],))
         self.assertEqual(self.req('/api/hall', {'id':hall_id,'action':'delete'}, admin)[0], 409)
         self.assertEqual(self.req('/api/screening', {'id':screening['id'],'action':'delete'}, admin)[0], 200)
         self.assertEqual(self.req('/api/hall', {'id':hall_id,'action':'delete'}, admin)[0], 200)
@@ -221,7 +241,18 @@ class DemoTest(unittest.TestCase):
             self.assertEqual(self.req(urllib.parse.quote(path))[0],404)
         self.assertEqual(self.req('/api/admin/login',{'username':'test-admin','password':'wrong'})[0],401)
         cookie = self.login()
-        self.assertIn('退出登录',self.req('/admin',cookie=cookie)[1])
+        status, admin_page = self.req('/admin', cookie=cookie)
+        self.assertEqual(status, 200)
+        self.assertIn('退出登录', admin_page)
+        self.assertIn('data-page="lab">模拟实验</button>', admin_page)
+        self.assertIn('这次结果怎么看', admin_page)
+        self.assertIn('data-page="model">ER</button>', admin_page)
+        self.assertIn('<title id="er-title">校园影院数据库 ER 图</title>', admin_page)
+        self.assertIn('0..1 表示零或一条，0..N 表示零到多条', admin_page)
+        self.assertNotIn('<h2>SQL 实例</h2>', admin_page)
+        for marker in ('海报 · movie_posters', '退款 · refunds', 'class="er-relationships"',
+                       '<ellipse ', 'class="er-key"'):
+            self.assertIn(marker, admin_page)
         self.assertEqual(self.req('/api/results',cookie=cookie)[0],200)
         code, _, headers = self.request('/api/admin/logout',{},cookie)
         self.assertEqual(code,200)
@@ -325,13 +356,11 @@ class LanStartupTest(unittest.TestCase):
         if not addresses:
             self.skipTest('没有可测试的非回环 IPv4 地址')
         with tempfile.TemporaryDirectory() as directory:
-            for name in ('app.py', 'demo_movies.py', 'schema.sql', 'index.html', 'student_login.html', 'cinema.css', 'demo-password.txt'):
+            for name in ('app.py', 'demo_movies.py', 'schema.sql', 'index.html', 'student_login.html',
+                         'admin.html', 'admin_login.html', 'cinema.css', 'demo-password.txt'):
                 shutil.copy(app.ROOT/name, directory)
             shutil.copytree(app.ROOT/'posters', Path(directory)/'posters')
-            command = [sys.executable, 'app.py', '--lan']
-            if sys.platform == 'darwin':
-                launcher = shutil.copy(app.ROOT/'start-lan.command', directory)
-                command = [launcher]
+            command = [sys.executable, 'app.py']
             with subprocess.Popen([*command, '--port', '0'],
                                   cwd=directory, stdout=subprocess.PIPE, text=True,
                                   env={**os.environ, 'CINEMA_ADMIN_USER':'', 'CINEMA_ADMIN_PASSWORD':''}) as process:
@@ -342,24 +371,32 @@ class LanStartupTest(unittest.TestCase):
                     base = f'http://{addresses[0]}:{port}'
                     client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
-                    student_cookie = ''
+                    cookies = {}
 
                     def request(path, data=None):
-                        nonlocal student_cookie
                         body = None if data is None else json.dumps(data).encode()
                         req = urllib.request.Request(base+path, body, headers={
-                            'Origin':base, 'Content-Type':'application/json', 'Cookie':student_cookie})
+                            'Origin':base, 'Content-Type':'application/json',
+                            'Cookie':'; '.join(cookies.values())})
                         with client.open(req, timeout=5) as response:
-                            if path == '/api/student/register':
-                                student_cookie = response.headers['Set-Cookie'].split(';')[0]
+                            cookie = response.headers.get('Set-Cookie')
+                            if cookie:
+                                pair = cookie.split(';', 1)[0]
+                                cookies[pair.split('=', 1)[0]] = pair
                             return response.read()
 
-                    self.assertIn('Campus Cinema', request('/').decode())
+                    self.assertIn(f'href="{base}/"', request('/').decode())
+                    self.assertIn(f'href="{base}/admin"', request('/admin').decode())
                     self.assertTrue(request('/cinema.css'))
                     login = request('/api/admin/login', {'username':'admin', 'password':'123456'})
                     self.assertEqual(json.loads(login)['message'], '登录成功')
+                    admin = request('/admin').decode()
+                    self.assertIn('电影管理', admin)
+                    self.assertIn(f'href="{base}/admin"', admin)
                     request('/api/student/register', {'username':'lan-student','password':'lan-test-password'})
-                    self.assertIn('选片 · 购票', request('/').decode())
+                    student = request('/').decode()
+                    self.assertIn('选片 · 购票', student)
+                    self.assertIn(f'href="{base}/"', student)
                     order = json.loads(request('/api/book', {'user':1,'screening':1,'seats':[1,2]}))
                     self.assertEqual(len(order['ids']), 2)
                     self.assertEqual(order['amount'], 5000)
@@ -398,12 +435,18 @@ class BookingMigrationTest(unittest.TestCase):
             with app.connect(path) as db:
                 db.executescript(legacy)
                 app.seed(db)
+                db.execute('ALTER TABLE halls DROP COLUMN seat_count')
+                db.execute("ALTER TABLE halls ADD COLUMN size TEXT NOT NULL DEFAULT 'medium' "
+                           "CHECK(size IN ('small','medium','large'))")
                 db.execute('DROP TABLE movie_posters')
                 db.execute("""INSERT INTO orders(id,user_id,screening_id,hall_id,seat_id,status,amount)
                               VALUES (42,1,1,1,5,'paid',2500)""")
             app.init(path)
             app.init(path)
             with app.connect(path) as db:
+                self.assertNotIn('size', {row['name'] for row in db.execute('PRAGMA table_info(halls)')})
+                self.assertEqual(db.execute('SELECT COUNT(*) FROM seats WHERE hall_id=1').fetchone()[0], 60)
+                self.assertEqual(db.execute('SELECT seat_count FROM halls WHERE id=1').fetchone()[0], 60)
                 self.assertEqual(db.execute('SELECT COUNT(*) FROM movie_posters').fetchone()[0], 0)
                 app.change_order(db, 42, 1, 'refunded')
                 self.assertEqual(tuple(db.execute('SELECT order_id,amount FROM refunds').fetchone()),
