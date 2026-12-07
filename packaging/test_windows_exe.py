@@ -83,14 +83,30 @@ with tempfile.TemporaryDirectory(prefix='校园影院 test ') as temp:
             page.screenshot(path=str(evidence / 'admin-login.png'), full_page=True)
             assert not errors, errors
             browser.close()
+        # Close the real desktop window and wait for the one-file launcher too.
+        subprocess.run(['powershell', '-NoProfile', '-Command',
+                        'Get-Process | Where-Object { $_.Path -eq $env:CINEMA_TEST_EXE } | ForEach-Object { $_.CloseMainWindow() }'],
+                       env={**os.environ, 'CINEMA_TEST_EXE': str(executable)}, check=True)
+        process.wait(timeout=30)
+        assert process.returncode == 0, process.returncode
         (evidence / 'result.json').write_text(json.dumps({
             'exe_started': True, 'default_browser_received_url': True,
             'registration_booking_payment': True, 'experiments': True,
-            'browser_pages': True, 'unicode_path': True
+            'browser_pages': True, 'unicode_path': True, 'window_close_exit': True
         }, indent=2), encoding='utf-8')
         print('PASS: actual Windows EXE, default browser URL, pages, booking, payment, experiments')
     finally:
-        subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'], capture_output=True)
-        process.wait(timeout=20)
+        if process.poll() is None:
+            subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'], capture_output=True)
+            process.wait(timeout=20)
+        # Windows may briefly retain executable handles after process exit.
+        for attempt in range(30):
+            try:
+                executable.unlink(missing_ok=True)
+                break
+            except PermissionError:
+                if attempt == 29:
+                    raise
+                time.sleep(0.5)
         if (data / 'launcher.log').exists():
             shutil.copy(data / 'launcher.log', evidence / 'launcher.log')
