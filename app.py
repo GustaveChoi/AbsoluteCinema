@@ -14,7 +14,8 @@ from urllib.parse import urlparse, parse_qs
 from demo_movies import add_demo_movies, schedule_demo_movies
 
 ROOT=Path(__file__).resolve().parent
-DB=ROOT/'cinema.db'
+DATA_ROOT=Path(os.environ.get('CAMPUS_CINEMA_DATA_DIR') or ROOT)
+DB=DATA_ROOT/'cinema.db'
 experiment_lock=threading.Lock()
 ADMIN_WRITES = {'/api/movie', '/api/screening', '/api/hall', '/api/experiment',
                 '/api/admin/order', '/api/admin/logout'}
@@ -22,7 +23,8 @@ SESSION_COOKIE = 'cinema_admin'
 STUDENT_COOKIE = 'cinema_student'
 PASSWORD_ITERATIONS = 600_000
 SESSION_SECONDS = 8 * 60 * 60
-HALL_ROWS = {'small': 6, 'medium': 10, 'large': 14}
+HALL_COLUMNS = 10
+MAX_HALL_SEATS = 500
 MAX_POSTER_BYTES = 2 * 1024 * 1024
 EXPIRED = "status='pending' AND created_at <= datetime('now', '-15 minutes')"
 
@@ -34,6 +36,7 @@ class CinemaServer(ThreadingHTTPServer):
         self.sessions = {}
         self.session_lock = threading.Lock()
         super().__init__(address, Handler)
+        self.lan_hostname, self.lan_addresses = lan_hosts() if address[0] == '0.0.0.0' else ('', [])
 
     def create_session(self, user_id=None):
         with self.session_lock:
@@ -102,13 +105,12 @@ def init(path=None):
                 c.execute(statement)
                 statement = ''
         hall_columns = {row['name'] for row in c.execute('PRAGMA table_info(halls)')}
-        if 'size' not in hall_columns:
-            c.execute("""ALTER TABLE halls ADD COLUMN size TEXT NOT NULL DEFAULT 'medium'
-                         CHECK(size IN ('small','medium','large'))""")
-            c.execute("""UPDATE halls SET size=CASE
-                         WHEN (SELECT COUNT(*) FROM seats WHERE hall_id=halls.id)>=120 THEN 'large'
-                         WHEN (SELECT COUNT(*) FROM seats WHERE hall_id=halls.id)<=60 THEN 'small'
-                         ELSE 'medium' END""")
+        if 'size' in hall_columns:
+            c.execute('ALTER TABLE halls DROP COLUMN size')
+        if 'seat_count' not in hall_columns:
+            c.execute('ALTER TABLE halls ADD COLUMN seat_count INTEGER NOT NULL DEFAULT 0 CHECK(seat_count>=0)')
+            c.execute('''UPDATE halls SET seat_count =
+                         (SELECT COUNT(*) FROM seats WHERE seats.hall_id=halls.id)''')
         if migrate:
             c.execute('''INSERT INTO orders(id,user_id,screening_id,hall_id,seat_id,status,amount,created_at)
                          SELECT id,user_id,screening_id,hall_id,seat_id,status,amount,created_at
@@ -132,16 +134,17 @@ def add_demo_halls(c):
         ('激光 3D 厅', 8),
     ]
     for name, row_count in layouts:
-        size = 'large' if row_count >= 12 else 'small' if row_count <= 6 else 'medium'
-        hall = c.execute('INSERT INTO halls(name,size) VALUES (?,?) ON CONFLICT(name) DO NOTHING',
-                         (name, size))
+        count = row_count * HALL_COLUMNS
+        hall = c.execute('INSERT INTO halls(name,seat_count) VALUES (?,?) ON CONFLICT(name) DO NOTHING',
+                         (name, count))
         if hall.rowcount:
-            add_hall_seats(c, hall.lastrowid, row_count)
+            add_hall_seats(c, hall.lastrowid, count)
 
 
-def add_hall_seats(c, hall_id, row_count):
+def add_hall_seats(c, hall_id, count, start=0):
     c.executemany('INSERT INTO seats(hall_id,row_no,col_no) VALUES (?,?,?)',
-                  ((hall_id, row, col) for row in range(1, row_count + 1) for col in range(1, 11)))
+                  ((hall_id, i // HALL_COLUMNS + 1, i % HALL_COLUMNS + 1)
+                   for i in range(start, start + count)))
 
 
 def seed(c):
@@ -304,7 +307,20 @@ class Handler(BaseHTTPRequestHandler):
                 file = 'admin.html' if self.server.is_admin(self.session_token()) else 'admin_login.html'
             elif p.path == '/cinema.css':
                 file, kind = 'cinema.css', 'text/css'
-            self.send_body((ROOT/file).read_bytes(), kind+'; charset=utf-8')
+            content = (ROOT/file).read_bytes()
+            if kind == 'text/html':
+                links = []
+                for ip in self.server.lan_addresses:
+                    url = f'http://{ip}:{self.server.server_port}{p.path}'
+                    links.append(f'<a href="{url}">{url}</a>')
+                if links:
+                    badge = '<div class="lan-access">局域网访问 ' + ' '.join(links) + '</div>'
+                elif self.server.lan_hostname:
+                    badge = '<div class="lan-access">未检测到局域网 IPv4 地址</div>'
+                else:
+                    badge = ''
+                content = content.replace(b'<!-- LAN access -->', badge.encode('utf-8'), 1)
+            self.send_body(content, kind+'; charset=utf-8')
             return
         if p.path in ('/api/results', '/api/admin/orders', '/api/admin/users') and not self.require_admin():
             return
@@ -318,8 +334,7 @@ class Handler(BaseHTTPRequestHandler):
                 if p.path=='/api/data':
                     data = {
                         'screenings': rows(c, 'SELECT * FROM screenings'),
-                        'halls': rows(c, '''SELECT h.*, (SELECT COUNT(*) FROM seats WHERE hall_id=h.id)
-                                                   AS seat_count FROM halls h ORDER BY h.id'''),
+                        'halls': rows(c, 'SELECT * FROM halls ORDER BY id'),
                     }
                     data['movies'] = rows(c, '''SELECT m.*, p.movie_id IS NOT NULL AS has_poster
                                                 FROM movies m LEFT JOIN movie_posters p ON p.movie_id=m.id
@@ -353,7 +368,7 @@ class Handler(BaseHTTPRequestHandler):
                 elif p.path == '/api/admin/users':
                     self.reply(rows(c, 'SELECT id,username FROM users WHERE username IS NOT NULL ORDER BY id DESC'))
                 elif p.path=='/api/results':
-                    f=ROOT/'results.json';self.reply(json.loads(f.read_text(encoding='utf-8')) if f.exists() else {})
+                    f=DATA_ROOT/'results.json';self.reply(json.loads(f.read_text(encoding='utf-8')) if f.exists() else {})
                 else:self.reply({'error':'路径不存在'},404)
         except (ValueError,KeyError,sqlite3.Error) as e:self.reply({'error':str(e)},400)
     def do_POST(self):
@@ -441,7 +456,7 @@ class Handler(BaseHTTPRequestHandler):
                 elif p == '/api/hall':
                     c.execute('BEGIN IMMEDIATE')
                     hall_id = int(d['id']) if d.get('id') else None
-                    hall = c.execute('SELECT size FROM halls WHERE id=?', (hall_id,)).fetchone()
+                    hall = c.execute('SELECT id FROM halls WHERE id=?', (hall_id,)).fetchone()
                     if hall_id is not None and not hall:
                         self.reply({'error':'影厅不存在'},404)
                         return
@@ -455,18 +470,40 @@ class Handler(BaseHTTPRequestHandler):
                         c.execute('DELETE FROM halls WHERE id=?', (hall_id,))
                     else:
                         name = str(d['name']).strip()
-                        size = d.get('size', hall['size'] if hall else 'medium')
                         if not name:
                             raise ValueError('影厅名称不能为空')
-                        if size not in HALL_ROWS:
-                            raise ValueError('请选择有效的影厅规模')
+                        requested = d.get('seat_count', 100 if not hall else None)
+                        if (requested is not None or 'seat_count' in d) and (
+                            type(requested) not in (str, int) or
+                            not str(requested).strip().isdecimal() or
+                            not 1 <= int(requested) <= MAX_HALL_SEATS
+                        ):
+                            raise ValueError(f'座位数必须是 1 至 {MAX_HALL_SEATS} 的整数')
                         if hall:
-                            c.execute('UPDATE halls SET name=?,size=? WHERE id=?',
-                                      (name, size, hall_id))
+                            seats = c.execute('''SELECT id,row_no,col_no FROM seats
+                                                 WHERE hall_id=? ORDER BY row_no,col_no''',
+                                              (hall_id,)).fetchall()
+                            count = len(seats) if requested is None else int(requested)
+                            if count < len(seats):
+                                try:
+                                    c.executemany('DELETE FROM seats WHERE id=?',
+                                                  ((seat['id'],) for seat in seats[count:]))
+                                except sqlite3.IntegrityError as error:
+                                    if error.sqlite_errorcode != sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY:
+                                        raise
+                                    c.rollback()
+                                    self.reply({'error':'末尾要移除的座位有关联订单，无法减少到该座位数。'},409)
+                                    return
+                            elif count > len(seats):
+                                start = max(((seat['row_no'] - 1) * HALL_COLUMNS + seat['col_no']
+                                             for seat in seats), default=0)
+                                add_hall_seats(c, hall_id, count - len(seats), start)
+                            c.execute('UPDATE halls SET name=?,seat_count=? WHERE id=?', (name, count, hall_id))
                         else:
-                            hall_id = c.execute('INSERT INTO halls(name,size) VALUES (?,?)',
-                                                (name, size)).lastrowid
-                            add_hall_seats(c, hall_id, HALL_ROWS[size])
+                            count = int(requested)
+                            hall_id = c.execute('INSERT INTO halls(name,seat_count) VALUES (?,?)',
+                                                (name, count)).lastrowid
+                            add_hall_seats(c, hall_id, count)
                 elif p == '/api/screening':
                     from datetime import datetime
                     c.execute('BEGIN IMMEDIATE')
@@ -538,7 +575,10 @@ def lan_hosts():
 if __name__=='__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--port', type=int, default=8766)
-    parser.add_argument('--lan', action='store_true', help='accept connections on all IPv4 interfaces')
+    network = parser.add_mutually_exclusive_group()
+    network.add_argument('--lan', dest='lan', action='store_true', help='enable LAN access (default)')
+    network.add_argument('--local-only', dest='lan', action='store_false', help='listen on localhost only')
+    parser.set_defaults(lan=True)
     args = parser.parse_args()
     username = os.getenv('CINEMA_ADMIN_USER') or 'admin'
     password = os.getenv('CINEMA_ADMIN_PASSWORD') or (ROOT/'demo-password.txt').read_text(encoding='utf-8').strip()
@@ -550,7 +590,7 @@ if __name__=='__main__':
         base = f'http://127.0.0.1:{server.server_port}'
         print(f'Student: {base}/\nAdmin:   {base}/admin\nAdmin username: {username}', flush=True)
         if args.lan:
-            hostname, addresses = lan_hosts()
+            hostname, addresses = server.lan_hostname, server.lan_addresses
             print(f'LAN name (if resolved by client): http://{hostname}:{server.server_port}/')
             for address in addresses:
                 print(f'LAN IP: http://{address}:{server.server_port}/')
