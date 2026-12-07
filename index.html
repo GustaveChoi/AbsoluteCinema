@@ -9,6 +9,7 @@
     <button id="studentLogout" type="button">退出登录</button>
   </div>
 </header>
+<!-- LAN access -->
 <div class="shell"><aside><nav><button class="active" data-page="booking">选片 · 购票</button><button data-page="orders">我的订单</button></nav></aside><main>
 <section id="booking"><div class="top"><div><div class="eyebrow">NOW SHOWING</div><h1>把今晚，留给一场电影。</h1><p>选择电影与场次，体验从选座到订单的完整流程。</p></div></div><div class="grid" id="movies"></div></section>
 <section id="bookingArea" class="hidden" aria-labelledby="showTitle">
@@ -60,7 +61,15 @@ async function seats() {
   $('#seats').replaceChildren();
   const list = await api('/api/seats?screening=' + show.id);
   if (request !== seatRequest) return;
-  $('#seats').innerHTML = list.map(x => `<button class="seat ${x.order_id ? 'sold' : ''}" ${x.order_id ? 'disabled' : ''} aria-pressed="false" data-id="${x.id}" title="${x.row_no}排${x.col_no}座">${String.fromCharCode(64+x.row_no)}${x.col_no}</button>`).join('');
+  const map = $('#seats');
+  const columns = Math.max(10, ...list.map(seat => seat.col_no));
+  map.style.gridTemplateColumns = `repeat(${columns}, minmax(0, 1fr))`;
+  map.innerHTML = list.map(seat => {
+    const rowLabel = seat.row_no <= 26 ? String.fromCharCode(64 + seat.row_no) : seat.row_no + '-';
+    return `<button class="seat ${seat.col_no === 5 ? 'aisle' : ''} ${seat.order_id ? 'sold' : ''}" ${seat.order_id ? 'disabled' : ''} aria-pressed="false"
+      style="grid-row:${seat.row_no};grid-column:${seat.col_no}" data-id="${seat.id}"
+      title="${seat.row_no}排${seat.col_no}座">${rowLabel}${seat.col_no}</button>`;
+  }).join('');
   document.querySelectorAll('.seat:not(:disabled)').forEach(button => {
     button.onclick = () => {
       if (booking) return;
