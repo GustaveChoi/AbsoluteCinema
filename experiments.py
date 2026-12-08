@@ -2,7 +2,7 @@ import sqlite3,time,statistics,json,csv,tempfile,threading,platform,math
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from datetime import datetime,timezone,timedelta
-from app import init,book,connect,ROOT
+from app import init,book,connect,DATA_ROOT as ROOT
 
 def timing(c,sql,args=(),repeats=21):
     for _ in range(3):c.execute(sql,args).fetchall()

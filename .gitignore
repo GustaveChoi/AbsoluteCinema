@@ -6,3 +6,8 @@ cinema.db-wal
 cinema.db-shm
 cinema.db-journal
 .env
+
+build/
+dist/
+*.spec
+test-evidence/

@@ -123,3 +123,12 @@ Windows 使用 `python`。实验在独立临时数据库上进行，每次重跑
 | [demo_movies.py](demo_movies.py) / [posters/](posters/) | 初始演示片库及海报 |
 | [experiments.py](experiments.py) / [test_demo.py](test_demo.py) | 性能实验和集成测试 |
 | [CHANGELOG.md](CHANGELOG.md) | 项目变更记录 |
+
+
+## Windows 独立 EXE 构建与验收
+
+GitHub Actions 的 `Windows executable verification` 工作流在 Windows Server 2022 x64 上运行 `python test_demo.py`，用 PyInstaller 打包，再实际运行生成的 EXE。只有运行验收通过才会上传 `CampusCinema-Windows-x64-verified` 下载包；日志与页面截图在 `windows-test-evidence`。这不等于已逐个验证所有 Windows 10/11 版本。
+
+本机 Windows 构建：安装 Python 3.13，运行 `python -m pip install pyinstaller==6.17.0`，然后运行 `python packaging/build_windows.py`。产物位于 `dist/CampusCinema-Windows-x64.exe`，使用者无需安装 Python。
+
+双击 EXE 会显示状态窗口，并在服务就绪后自动打开默认浏览器。关闭状态窗口停止服务。端口由系统自动分配，状态窗口显示实际网址。数据与 `launcher.log` 默认保存在 `%LOCALAPPDATA%\CampusCinema`，可用 `CAMPUS_CINEMA_DATA_DIR` 覆盖。启动失败会显示错误及日志路径。局域网访问仍需系统防火墙允许。

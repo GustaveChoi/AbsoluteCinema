@@ -1,3 +1,16 @@
+## 2026-12-07 · Windows EXE 云端构建与运行验证
+
+验收：本地 `python3 test_demo.py` 16 项通过；Windows Server 2022 x64 上 `python test_demo.py` 16 项通过，实际 EXE 的自动浏览器调用、中文路径、页面渲染、注册购票支付、实验及关闭窗口退出全部通过。云端记录：https://github.com/GustaveChoi/AbsoluteCinema/actions/runs/47767648872 。已下载产物 `dist/CampusCinema-Windows-x64.exe`，SHA-256：`9922daebc3e784bc9f9e23ec0d09bcd19c21a81eafd413d0acb8f84deadc893d`。
+
+- `desktop.py`：新增桌面入口，服务就绪后自动打开默认浏览器；显示停止窗口、错误提示并保存启动日志，自动分配空闲端口。
+- `app.py`：支持独立用户数据目录，实验结果从数据目录读取。
+- `experiments.py`：实验输出写入用户数据目录，避免打包临时目录丢失结果。
+- `packaging/build_windows.py`：在 Windows 原生构建单文件、无终端 EXE，包含网页、海报和实验模块。
+- `packaging/test_windows_exe.py`：直接运行 EXE，验证中文路径、默认浏览器进程收到 URL、注册购票支付、管理员、实验和浏览器页面，保存日志与截图。
+- `.github/workflows/windows.yml`：Windows Server 2022 云端运行项目测试、构建、EXE 验收，仅通过后上传 EXE。
+- `.gitignore`：忽略构建产物与验收输出。
+- `README.md`：补充 Windows 构建、数据位置、关闭方法与云端验证说明。
+
 # 校园影院项目改动记录
 
 ## 2026-12-04 · 移除增删改订单的实验展示

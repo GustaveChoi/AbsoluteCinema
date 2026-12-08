@@ -14,7 +14,8 @@ from urllib.parse import urlparse, parse_qs
 from demo_movies import add_demo_movies, schedule_demo_movies
 
 ROOT=Path(__file__).resolve().parent
-DB=ROOT/'cinema.db'
+DATA_ROOT=Path(os.environ.get('CAMPUS_CINEMA_DATA_DIR') or ROOT)
+DB=DATA_ROOT/'cinema.db'
 experiment_lock=threading.Lock()
 ADMIN_WRITES = {'/api/movie', '/api/screening', '/api/hall', '/api/experiment',
                 '/api/admin/order', '/api/admin/logout'}
@@ -367,7 +368,7 @@ class Handler(BaseHTTPRequestHandler):
                 elif p.path == '/api/admin/users':
                     self.reply(rows(c, 'SELECT id,username FROM users WHERE username IS NOT NULL ORDER BY id DESC'))
                 elif p.path=='/api/results':
-                    f=ROOT/'results.json';self.reply(json.loads(f.read_text(encoding='utf-8')) if f.exists() else {})
+                    f=DATA_ROOT/'results.json';self.reply(json.loads(f.read_text(encoding='utf-8')) if f.exists() else {})
                 else:self.reply({'error':'路径不存在'},404)
         except (ValueError,KeyError,sqlite3.Error) as e:self.reply({'error':str(e)},400)
     def do_POST(self):
